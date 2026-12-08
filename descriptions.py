@@ -222,6 +222,15 @@ def _li_trim(t: str) -> str:
     return (t[:m.start()] if m else t).strip()
 
 
+POSTERS: dict[str, dict] = {}        # identifiant LinkedIn de l'offre -> son auteur, lu au passage
+
+
+def poster_for(url: str) -> dict:
+    """L'auteur de cette offre s'il a été vu en lisant sa page (aucune requête)."""
+    m = _LI_ID.search(url or "")
+    return POSTERS.get(m.group(1), {}) if m else {}
+
+
 def _linkedin(url: str) -> str:
     """LinkedIn's guest posting endpoint — no auth, full description.
 
@@ -231,6 +240,15 @@ def _linkedin(url: str) -> str:
     if not m:
         return ""
     page = _get(f"https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{m.group(1)}")
+    # LA MÊME PAGE NOMME PARFOIS L'AUTEUR DE L'OFFRE (2026-11-11) : on le garde au passage, sans
+    # requête de plus, pour le bouton email et le badge de la carte (voir offer_people).
+    try:
+        import offer_people
+        auteur = offer_people.poster_from_page(page)
+        if auteur:
+            POSTERS[m.group(1)] = auteur
+    except Exception:
+        pass
     body = re.search(r'(?is)<div[^>]*class="[^"]*(?:description__text|show-more-less-html)[^"]*"[^>]*>(.*?)</div>\s*</div>', page)
     return _li_trim(clean(body.group(1) if body else page))
 
@@ -278,11 +296,41 @@ def _workday(url: str) -> str:
     return clean((d.get("jobPostingInfo") or {}).get("jobDescription") or "")
 
 
+_WTTJ_JOB = re.compile(r"welcometothejungle\.com/[a-z]{2}/companies/([^/?#]+)/jobs/([^/?#]+)",
+                       re.I)
+
+
+def _wttj(url: str) -> str:
+    """Welcome to the Jungle : sa PAGE répond 202 à tout robot, son API publique rend l'annonce.
+
+    « WTTJ serves an anti-bot shell, so its descriptions are unreachable » était vrai de la page,
+    pas du site (2026-11-05) : `api.welcometothejungle.com/api/v1/organizations/<org>/jobs/<slug>`
+    rend, sans clé, la description, le profil, les missions et le déroulé des entretiens. C'était
+    la source la plus propre du dépôt, et ses offres restaient « non lues » : sans texte, une
+    offre ne gagne pas ses points de technologies et ne déclenche pas l'alerte horaire.
+    """
+    m = _WTTJ_JOB.search(url or "")
+    if not m:
+        return ""
+    d = json.loads(_get(f"https://api.welcometothejungle.com/api/v1/organizations/{m.group(1)}"
+                        f"/jobs/{m.group(2)}") or "{}")
+    job = d.get("job") or {}
+    morceaux = []
+    for champ in ("summary", "description", "key_missions", "profile", "recruitment_process"):
+        v = job.get(champ)
+        if isinstance(v, list):
+            v = "\n".join(str(x) for x in v if x)
+        if v:
+            morceaux.append(str(v))
+    return clean("\n\n".join(morceaux))
+
+
 _BY_HOST = [
     (re.compile(r"myworkdayjobs\.com", re.I), _workday),
     (re.compile(r"linkedin\.com", re.I), _linkedin),
     (re.compile(r"hellowork\.com", re.I), _hellowork),
     (re.compile(r"adzuna\.", re.I), _adzuna),
+    (re.compile(r"welcometothejungle\.com", re.I), _wttj),
 ]
 
 

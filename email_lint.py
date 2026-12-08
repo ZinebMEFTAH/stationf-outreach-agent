@@ -206,6 +206,7 @@ _FAITS_OBLIGATOIRES = re.compile(
     r"|24 mois|deux ans|m1 puis m2|m1 et m2|m1 \+ m2"               # la durée du contrat
     r"|mlsd|paris cit|contrat d.apprentissage"                       # le diplôme et le contrat
     r"|rentr[ée]e d.octobre|octobre 2026|31 d[ée]cembre"             # les dates
+    r"|disponible imm[ée]diatement|d[èe]s la signature|depuis octobre"  # la disponibilité
     # LA FORMULE GE, aussi imposée que le rythme — et les deux contrôles se contredisaient. Un
     # autre garde (« chez GE ») REFUSE toute paraphrase qui affirme le déploiement : elle ne peut
     # écrire que « validé par l'équipe et approuvé pour la mise en production ». Ne pouvant donc
@@ -441,7 +442,9 @@ def lint(body: str, subject: str = "", kind: str = "cold",
     if len(_EMDASH_RE.findall(b)) >= 3:
         warnings.append("stacked em-dashes (3+) — the rhythmic-aside cadence reads as AI-written; "
                         "recast one or two as plain sentences")
-    if _TRIAD_RE.search(b):
+    # Une liste ne franchit pas un saut de paragraphe : sans ce filtre, « Bonjour Gwendal, » suivi
+    # d'une première phrase en « A et B » se lisait comme « X, Y et Z » (2026-11-04).
+    if any("\n\n" not in m.group(0) for m in _TRIAD_RE.finditer(b)):
         warnings.append("three-part rhythmic list ('X, Y et Z') — a classic LLM tell; "
                         "break it up or cut to one item")
 

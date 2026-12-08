@@ -257,7 +257,10 @@ _ANNUAIRES = re.compile(
     r"tiktok|whatsapp|apec|francetravail|pole-emploi|jobteaser|adzuna|meteojob|lefigaro|"
     r"lesechos|boursorama|crunchbase|bing\.|google\.|duckduckgo|annuaire|kompass|"
     r"cnil\.fr|gouv\.fr|labonnealternance|monster|cadremploi|talent\.com|jooble|"
-    r"studyrama|letudiant|onisep|zoominfo|dnb\.com|bloomberg|mappy|pagesjaunes)", re.I)
+    r"studyrama|letudiant|onisep|zoominfo|dnb\.com|bloomberg|mappy|pagesjaunes|"
+    # Des sites d'emploi qui signent leurs annonces de leur PROPRE nom (2026-11-05) : le bouton
+    # proposait la boîte « commercial@ » de Direct Emploi — la boîte commerciale d'un site d'annonces.
+    r"directemploi|regionsjob|jobijoba|keljob|free-work)", re.I)
 _MOTS_VIDES = {"de", "des", "du", "la", "le", "les", "l", "et", "en", "pour", "the", "of", "and",
                "groupe", "group", "france", "paris", "societe", "institut", "etudes", "services",
                "solutions", "international", "sas", "sa", "maintenance", "academy", "design",
@@ -295,6 +298,17 @@ def variants(name: str) -> list[str]:
         part = part.strip()
         if len(part) >= 2 and part not in out:
             out.append(part)
+    # « V02 GROUP » sur Adzuna pour VO2 Group (2026-11-04) : un zéro tapé à la place d'un O, à
+    # côté d'une lettre. Clearbit, la recherche et la comparaison du domaine échouaient tous.
+    for v in list(out):
+        alt = re.sub(r"(?<=[A-Za-z])0|0(?=[A-Za-z])", lambda m: "O", v)
+        if alt != v and alt not in out:
+            out.append(alt)
+    # « E.T.A.I. » : Hunter connaît « ETAI » (26 personnes) et rien sous la forme pointée.
+    for v in list(out):
+        alt = re.sub(r"\b((?:[A-Za-z]\.){2,}[A-Za-z]?)\.?", lambda m: m.group(1).replace(".", ""), v)
+        if alt != v and alt not in out:
+            out.append(alt)
     return out
 
 
@@ -311,6 +325,15 @@ def _name_matches_one(dom: str, name: str) -> bool:
     root = _racine(dom)
     if len(root) < 2:
         return False
+    # justice.gouv.fr = « Ministère de la Justice » (2026-11-04) : le premier mot est
+    # « Ministère », que rien ne porte. Sous .gouv.fr, espace réservé à l'État où un homonyme
+    # n'existe pas, un libellé qui EST un mot du nom suffit (tresor.economie.gouv.fr pour la
+    # Direction générale du Trésor).
+    labels = dom.lower().removeprefix("www.").split(".")
+    if labels[-2:] == ["gouv", "fr"] and len(labels) >= 3:
+        mots = {m for m in re.split(r"[^a-z0-9]+", _norm_accents(name)) if len(m) >= 4}
+        if any(l in mots for l in labels[:-2]):
+            return True
     nom = _norm(_clean_name(name))
     colle = nom.replace(" ", "")
     if colle and len(colle) >= 2 and root.startswith(colle) and root[len(colle):] in _SUFFIXES_SIGLE:
@@ -326,6 +349,11 @@ def _name_matches_one(dom: str, name: str) -> bool:
     #   peut pas être concessions.com. Dans tous les cas justes mesurés (Veolia, Ceva, Sterimed,
     #   Coriolis, Mobilize) le domaine porte le PREMIER mot du nom.
     mots = [m for m in nom.split() if m not in _MOTS_VIDES][:1]
+    # ⚠ UN NOM À TRAIT D'UNION EST UN SEUL NOM (2026-11-05) : « Free-Work » validait free.fr —
+    #   le fournisseur d'accès — parce que son premier fragment, « free », faisait toute la racine.
+    premier = (re.sub(r"[^a-z0-9 -]+", " ", _norm_accents(_clean_name(name))).split() or [""])[0]
+    if "-" in premier.strip("-"):
+        mots = [premier.replace("-", "")]
     if any(len(m) >= 4 and m in root and len(m) / len(root) > 0.6 for m in mots):
         return True
     if any(len(m) >= 4 and root.startswith(m) and root[len(m):] in _SUFFIXES_SIGLE for m in mots):
@@ -371,15 +399,173 @@ def strong_name_match(dom: str, name: str) -> bool:
     return False
 
 
+def _annuaire(dom: str, name: str) -> bool:
+    """Un annuaire, un board ou un réseau social — sauf le site .gouv.fr de l'employeur public
+    lui-même : `gouv.fr` est filtré parce que les annonces citent travail-emploi.gouv.fr, mais
+    pour le Ministère de la Justice, justice.gouv.fr EST l'employeur."""
+    if not _ANNUAIRES.search(dom):
+        return False
+    return not (dom.endswith(".gouv.fr") and name_matches(dom, name))
+
+
 def posting_domains(name: str, posting: str) -> list[str]:
     """Les domaines écrits dans l'annonce qui portent le nom de l'entreprise."""
     vus = []
     for a, b in re.findall(r"(?:https?://)?(?:www\.)?((?:[a-z0-9-]+\.)+[a-z]{2,6})\b|"
                            r"@((?:[a-z0-9-]+\.)+[a-z]{2,6})\b", (posting or "").lower()):
         d = (a or b).strip(".")
-        if d and not _ANNUAIRES.search(d) and name_matches(d, name) and d not in vus:
+        if d and not _annuaire(d, name) and name_matches(d, name) and d not in vus:
             vus.append(d)
     return vus
+
+
+def _base(host: str) -> str:
+    """careers.vo2-group.com -> vo2-group.com ; justice.gouv.fr et x.co.uk gardent un niveau."""
+    parts = host.lower().removeprefix("www.").split(".")
+    if len(parts) >= 3 and parts[-2] in ("co", "com", "gouv", "ac", "org") and len(parts[-1]) == 2:
+        return ".".join(parts[-3:])
+    return ".".join(parts[-2:])
+
+
+# Liens d'une page d'offre qui ne désignent jamais l'employeur : réseaux, polices, mesure
+# d'audience, consentement, CDN.
+_BRUIT = re.compile(r"(?:google|gstatic|googleapis|facebook|fbcdn|twitter|twimg|linkedin|licdn|"
+                    r"instagram|youtube|tiktok|pinterest|apple|microsoft|cloudflare|jsdelivr|"
+                    r"unpkg|jquery|doubleclick|hotjar|didomi|axeptio|onetrust|cookie|schema\.org|"
+                    r"w3\.org|gravatar|wp\.com|wordpress|sentry|segment|typekit|fontawesome|"
+                    r"criteo|addthis|sharethis|prismic|cloudfront|amazonaws|akamai|hubspot|"
+                    r"intercom|zendesk|recaptcha|gtm|matomo|piwik|mailchimp|calendly|seiza)", re.I)
+
+
+def page_domains(name: str, url: str, posting: str = "") -> list[str]:
+    """Les sites que la PAGE DE L'OFFRE relie et qui portent le nom de l'employeur.
+
+    ⚠ LA PREUVE LA PLUS DIRECTE, ET PERSONNE NE LA LISAIT (2026-11-04). La page makesense de
+      l'offre HOLIS relie holis.earth ; Clearbit ne connaît pas HOLIS et la recherche web ce
+      jour-là n'a rien rendu, donc « aucun domaine trouvé ». Un board relie souvent le site de
+      l'employeur, et c'est l'employeur qui a fourni le lien.
+    Welcome to the Jungle sert une coquille JavaScript, mais son API publique donne le site
+    (`media_website_url`) à partir du slug de l'entreprise dans l'adresse de l'offre."""
+    if not url or not url.startswith("http"):
+        return []
+    noms = [name] + [n for n, _ in employer_names(posting, name)]
+    hote = urllib.parse.urlparse(url).netloc.lower().removeprefix("www.")
+    liens: list[str] = []
+    slug = re.search(r"welcometothejungle\.com/[a-z]{2}/companies/([^/?#]+)", url)
+    if slug:
+        try:
+            req = urllib.request.Request(
+                "https://api.welcometothejungle.com/api/v1/organizations/" + slug.group(1),
+                headers={"User-Agent": _UA, "Accept": "application/json"})
+            org = json.loads(urllib.request.urlopen(req, timeout=12).read()).get("organization") or {}
+            if org.get("media_website_url"):
+                liens.append(org["media_website_url"])
+        except Exception:
+            pass
+    else:
+        try:
+            import descriptions
+            page = descriptions._get(url)
+        except Exception:
+            page = ""
+        liens += re.findall(r"""(?:href|content)=["'](https?://[^"'\s>]+)""", page or "")
+    vus: list[str] = []
+    for lien in liens:
+        hote_lien = urllib.parse.urlparse(lien).netloc.lower().split(":")[0]
+        if not hote_lien or "." not in hote_lien:
+            continue
+        d = _base(hote_lien)
+        if d == _base(hote) or d in vus or _BRUIT.search(d) or _etranger(d):
+            continue
+        if any(not _annuaire(d, n) and name_matches(d, n) for n in noms):
+            vus.append(d)
+    return vus[:3]
+
+
+def constructed_domains(name: str, mx: bool = True) -> list[str]:
+    """etai.fr pour « E.T.A.I. », vo2-group.com pour « VO2 Group » : le nom écrit en domaine.
+
+    ⚠ UNE SUPPOSITION, PAS UNE PREUVE (2026-11-04). Ni Clearbit ni la recherche ne
+      connaissaient E.T.A.I. ou VO2 Group, et leurs domaines existaient pourtant. Un domaine
+      construit peut appartenir à un homonyme : l'appelant (recruiter) ne le garde QUE si sa
+      page corrobore l'annonce ET porte le nom — jamais au bénéfice du doute.
+    Noms courts seulement (trois mots au plus) : un nom long ne s'écrit pas en domaine."""
+    slugs: list[str] = []
+    for v in variants(name)[:4]:
+        mots = [m for m in re.findall(r"[a-z0-9]+", _norm_accents(_clean_name(v)))
+                if m not in ("de", "des", "du", "la", "le", "les", "l", "et", "d")]
+        if mots and all(len(m) == 1 for m in mots):      # « E.T.A.I. » est UN mot : etai
+            mots = ["".join(mots)]
+        if not mots or len(mots) > 3:
+            continue
+        colle = "".join(mots)
+        formes = [colle]
+        if len(mots) > 1:
+            formes.append("-".join(mots))
+        if len(mots) > 1 and mots[-1] in ("group", "groupe"):
+            formes.append("".join(mots[:-1]))
+        for f in formes:
+            if len(f) >= 3 and f not in slugs:
+                slugs.append(f)
+    # .fr et .com d'abord : c'est là que sont les employeurs français ; .io/.ai/.eu ensuite.
+    cands = [f"{s}.{tld}" for tld in ("fr", "com") for s in slugs[:6]] + \
+            [f"{s}.{tld}" for tld in ("io", "ai", "eu") for s in slugs[:6]]
+    if not mx:
+        return cands
+    from concurrent.futures import ThreadPoolExecutor
+    # ⚠ UN VRAI MX, ET VITE. check_mx accepte un domaine qui se RÉSOUT sans MX (c'est utile pour
+    #   une adresse connue) et attend les délais par défaut de dig : 70 s mesurées pour les
+    #   trente formes de « V02 GROUP », dont beaucoup de domaines parqués chez un registraire.
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        actifs = [d for d, ok in zip(cands, pool.map(_mx_strict, cands)) if ok]
+    # Et la page d'accueil doit NOMMER l'entreprise : un domaine parqué ou un homonyme qui ne la
+    # cite pas n'est même pas proposé (la corroboration de recruiter passe ensuite).
+    noms = {m for v in variants(name)[:4]
+            for m in [re.sub(r"[^a-z0-9]", "", _norm_accents(_clean_name(v)).split(" ")[0])] if m}
+    def nomme(d: str) -> str:
+        """Le domaine à proposer ('' si la page ne nomme pas l'entreprise). ⚠ vo2-group.fr
+        redirige vers vo2-group.com, où Hunter connaît 188 personnes contre 0 : quand la
+        redirection mène à un domaine qui porte aussi le nom, c'est lui qu'on propose."""
+        try:
+            import descriptions
+            req = urllib.request.Request("https://" + d, headers={"User-Agent": _UA,
+                                                                  "Accept-Language": "fr-FR,fr"})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                final = _base(urllib.parse.urlparse(r.geturl()).netloc or d)
+                brut = r.read(600_000).decode("utf-8", "replace")
+            page = _norm_accents(descriptions._page_text(brut))
+        except Exception:
+            return ""
+        mots = set(re.findall(r"[a-z0-9]+", page))
+        compact = re.sub(r"[^a-z0-9]", "", page)
+        if not any(n in mots or (len(n) >= 5 and n in compact) for n in noms):
+            return ""
+        return final if final != d and name_matches(final, name) else d
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        trouves = list(pool.map(nomme, actifs[:8]))
+    bons: list[str] = []
+    for d in trouves:
+        if d and d not in bons:
+            bons.append(d)
+    return bons[:3]
+
+
+def _mx_strict(domain: str) -> bool:
+    import shutil
+    import subprocess
+    if shutil.which("dig"):
+        try:
+            r = subprocess.run(["dig", "+short", "+time=2", "+tries=1", "MX", domain],
+                               capture_output=True, text=True, timeout=5)
+            return any(l.strip() and not l.startswith(";") for l in r.stdout.splitlines())
+        except Exception:
+            return False
+    try:
+        from email_verify import check_mx
+        ok, hote = check_mx(domain)
+        return bool(ok and hote)
+    except Exception:
+        return False
 
 
 def _recherche(q: str) -> list[str]:
@@ -395,6 +581,17 @@ def _recherche(q: str) -> list[str]:
                for u in re.findall(r'uddg=([^&"]+)', h)]
     except Exception:
         out = []
+    # La version « lite » de DuckDuckGo répond quand la version html sert une page vide (mesuré
+    # le 2026-11-04 : html vide pour E.T.A.I., lite rendait le groupe Infopro Digital).
+    if not out:
+        try:
+            req = urllib.request.Request("https://lite.duckduckgo.com/lite/?q=" + urllib.parse.quote(q),
+                                         headers=hdr)
+            h = urllib.request.urlopen(req, timeout=12).read().decode("utf-8", "replace")
+            out = [urllib.parse.urlparse(urllib.parse.unquote(u)).netloc
+                   for u in re.findall(r'uddg=([^&"]+)', h)]
+        except Exception:
+            out = []
     if not out:
         try:
             req = urllib.request.Request(
@@ -414,13 +611,13 @@ def web_domains(name: str) -> list[str]:
     """Les sites officiels probables d'après une recherche web, filtrés par le nom."""
     vus: list[str] = []
     trouves = _recherche(f"{_clean_name(name)} site officiel")
-    if not any(name_matches(d, name) and not _ANNUAIRES.search(d) for d in trouves):
+    if not any(name_matches(d, name) and not _annuaire(d, name) for d in trouves):
         time.sleep(1.0)
         # le nom seul, ou sa seconde partie (« SFR - Altice France » -> « Altice France »)
         autre = variants(name)[-1] if len(variants(name)) > 1 else name
         trouves += _recherche(_clean_name(autre))
     for d in trouves:
-        if _ANNUAIRES.search(d) or _etranger(d) or not name_matches(d, name):
+        if _annuaire(d, name) or _etranger(d) or not name_matches(d, name):
             continue
         # Le domaine d'e-mail est le domaine racine : eau.veolia.fr -> veolia.fr.
         parts = d.split(".")
@@ -471,8 +668,12 @@ def employer_names(posting: str, board_name: str = "") -> list[tuple[str, str]]:
     return out[:4]
 
 
+CONSTRUIT = "construit depuis le nom"
+
+
 def candidates_for(name: str, posting: str = "", mx: bool = True,
-                   web: bool = True, cheap: bool = True) -> list[tuple[str, str]]:
+                   web: bool = True, cheap: bool = True,
+                   job_url: str = "") -> list[tuple[str, str]]:
     """[(domaine, source)] du plus sûr au moins sûr, dédoublonnés, chacun avec un MX.
 
     L'appelant (recruiter) les CORROBORE contre l'annonce un par un : cette fonction propose,
@@ -485,6 +686,8 @@ def candidates_for(name: str, posting: str = "", mx: bool = True,
             out.append((d, src))
 
     if cheap:
+        for d in page_domains(name, job_url, posting):
+            ajoute(d, "relié par la page de l'offre")
         for d in posting_domains(name, posting):
             ajoute(d, "écrit dans l'annonce")
         brut = (name or "").strip().lower()
@@ -496,6 +699,11 @@ def candidates_for(name: str, posting: str = "", mx: bool = True,
             except Exception:
                 pass
         out = [(d, s) for d, s in out if s == "écrit dans l'annonce" or not _etranger(d)]
+        # En dernier parmi les sources rapides, et seulement si elles n'ont rien donné : un
+        # domaine construit n'est qu'une supposition (recruiter exige qu'il soit corroboré).
+        if not out:
+            for d in constructed_domains(name, mx=mx):
+                ajoute(d, CONSTRUIT)
     # La recherche web est la source LENTE (deux moteurs, une pause) : recruiter ne la demande
     # que quand les sources rapides n'ont rien donné qui corresponde à l'annonce.
     if web:

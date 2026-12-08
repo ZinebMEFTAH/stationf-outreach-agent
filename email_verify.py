@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import smtplib
 import socket
 import subprocess
@@ -182,27 +183,193 @@ def check_mx(domain: str) -> tuple[bool, str | None]:
         return False, None
 
 
-def _smtp_probe(email: str, mx_host: str, timeout: int = 6) -> tuple[str, str]:
+# ⚠ UN REFUS DE POLITIQUE N'EST PAS UNE BOÎTE MORTE (2026-11-03). « 550 5.7.1 Service
+#   unavailable, Client host [IP] blocked using Spamhaus » refuse NOTRE connexion (une IP
+#   résidentielle), pas l'adresse. Lu comme « invalid », il faisait refuser l'envoi de toute
+#   adresse chez un hébergeur qui filtre ces IP — Saegus le premier. Seul un refus qui parle de
+#   la BOÎTE (5.1.x, « user unknown », « does not exist ») la déclare inexistante.
+_POLITIQUE = re.compile(r"\b5\.7\.\d|client host|blocked|spamhaus|blacklist|policy|"
+                        r"not permitted|access denied|service unavailable|reputation", re.I)
+
+
+# Ce qui dit, sans ambiguïté, que la BOÎTE n'existe pas. Passe AVANT la politique : chez
+# Microsoft 365, « 550 5.4.1 Recipient address rejected: Access denied » est le refus d'un
+# destinataire inconnu (Directory-Based Edge Blocking), malgré son « Access denied ».
+_BOITE_MORTE = re.compile(r"\b5\.1\.\d|5\.4\.1 recipient address rejected|user unknown|"
+                          r"does not exist|no such user|recipient not found|unknown recipient|"
+                          r"invalid recipient|mailbox not found", re.I)
+
+
+def rcpt_verdict(code: int, text: str) -> str:
+    """'accepted' (250) | 'invalid' (la boîte n'existe pas) | 'inconclusive' (tout le reste)."""
+    if code == 250:
+        return "accepted"
+    if code >= 500 and _BOITE_MORTE.search(text or ""):
+        return "invalid"
+    if code >= 500 and not _POLITIQUE.search(text or ""):
+        return "invalid"
+    return "inconclusive"
+
+
+# ⚠ LE PORT 25 DÉPEND DU RÉSEAU, ET UN PORT FERMÉ COÛTAIT 12 À 48 SECONDES PAR ADRESSE
+#   (2026-11-04). Fermé sur la VM, et sur le Mac dès qu'elle passe en partage de connexion
+#   mobile : chaque sonde attendait le délai de chaque IP de chaque serveur MX, pour rendre
+#   `mx_only` à la fin. Le bouton email en essayait trois d'affilée — deux minutes pour rien.
+#   Un seul essai rapide, gardé dix minutes, décide pour toutes les sondes qui suivent.
+_PORT25: dict = {"ouvert": None, "v4": None, "v6": None, "ts": 0.0}
+
+
+def _port25_familles(ttl: float = 600.0) -> tuple[bool, bool]:
+    """(IPv4 ouvert, IPv6 ouvert) vers le port 25, mesuré une fois pour dix minutes.
+
+    ⚠ LES DEUX NE VONT PAS ENSEMBLE (2026-11-11). Sa ligne fixe Orange ferme le port 25 en IPv4
+      et le laisse OUVERT en IPv6 : le test, qui ne regardait que l'IPv4, déclarait toute sonde
+      impossible chez elle — alors que les serveurs joignables en IPv6 (Google Workspace, donc
+      la plupart des startups) y répondent très bien.
+    """
+    with _LOCK_PORT25:
+        if _PORT25["v4"] is not None and time.time() - _PORT25["ts"] < ttl:
+            return _PORT25["v4"], _PORT25["v6"]
+    etat = {}
+    for cle, famille in (("v4", socket.AF_INET), ("v6", socket.AF_INET6)):
+        try:
+            ip = socket.getaddrinfo("aspmx.l.google.com", 25, famille, socket.SOCK_STREAM)[0][4]
+            with socket.create_connection(ip[:2], timeout=3):
+                etat[cle] = True
+        except OSError:
+            etat[cle] = False
+    with _LOCK_PORT25:
+        _PORT25.update(v4=etat["v4"], v6=etat["v6"], ouvert=etat["v4"] or etat["v6"],
+                       ts=time.time())
+    return etat["v4"], etat["v6"]
+
+
+def _port25_ouvert(ttl: float = 600.0) -> bool:
+    """Une sonde est-elle possible d'ici, vers AU MOINS une partie des serveurs ?"""
+    v4, v6 = _port25_familles(ttl)
+    return bool(v4 or v6)
+
+
+def _port25_pour(host: str) -> bool:
+    """Peut-on joindre CE serveur sur le port 25 ? Répond tout de suite : sans cela, une sonde
+    vers un serveur IPv4 seul attendait son délai entier sur une ligne où l'IPv4 est fermé."""
+    v4, v6 = _port25_familles()
+    if v4:
+        return True
+    if not v6 or not host:
+        return False
+    try:
+        # ⚠ macOS rend une adresse IPv4 DÉGUISÉE (« ::ffff:194.165… ») pour un serveur sans IPv6 :
+        #   elle passe par l'IPv4, donc par le port fermé. Seule une vraie adresse IPv6 compte.
+        return any(not a[4][0].lower().startswith("::ffff:")
+                   for a in socket.getaddrinfo(host, 25, socket.AF_INET6, socket.SOCK_STREAM))
+    except OSError:
+        return False
+
+
+_LOCK_PORT25 = threading.Lock()
+
+
+def verification_possible() -> tuple[bool, str]:
+    """(possible, pourquoi) : peut-on prouver qu'une boîte existe, ici et maintenant ?
+
+    Hunter (quota du mois) ou la sonde SMTP (port 25 ouvert). Sans l'un ni l'autre, une adresse
+    devinée ne peut que rendre `mx_only` : inutile de la proposer, et inutile d'attendre."""
+    key = os.environ.get("HUNTER_API_KEY", "").strip()
+    if key and _hunter_budget_ok(key):
+        return True, "Hunter"
+    if _port25_ouvert():
+        return True, "sonde SMTP"
+    quota = ""
+    if key:
+        cache = _hunter_acct_full()
+        reste, reprise = cache.get("remaining"), cache.get("reset_date")
+        quota = (f"quota Hunter atteint ({reste} vérifications restantes, réserve comprise"
+                 + (f", il repart le {reprise}" if reprise else "") + ")") if reste is not None \
+            else "quota Hunter atteint"
+    else:
+        quota = "pas de clé Hunter"
+    return False, f"{quota}, et le port 25 est fermé sur ce réseau"
+
+
+def _hunter_acct_full() -> dict:
+    try:
+        return json.loads(_HUNTER_ACCT_CACHE.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+# CE QUE L'ON SAIT DÉJÀ DE CE SERVEUR (2026-11-11). `offer_people.sonde_du_domaine` explore chaque
+# domaine une fois et note dans cache/email_formats.json : avec QUEL expéditeur il répond, et quelle
+# adresse TÉMOIN (une boîte qui existe) prouve qu'il dit vrai. Lu ici sans importer offer_people.
+_PROFILS_SONDE = Path(__file__).parent / "cache" / "email_formats.json"
+
+
+def _profil_sonde(domain: str) -> dict:
+    try:
+        e = json.loads(_PROFILS_SONDE.read_text(encoding="utf-8")).get(domain) or {}
+    except Exception:
+        return {}
+    return e if e.get("sonde") else {}
+
+
+def expediteur_de_sonde() -> str:
+    """L'adresse nommée comme expéditeur quand un serveur refuse l'expéditeur vide : la boîte
+    d'envoi du projet, celle dont ses emails partent de toute façon. Aucun message n'est émis."""
+    return (os.environ.get("EMAIL_ADDRESS") or "").strip()
+
+
+def _smtp_probe(email: str, mx_host: str, timeout: int = 6, sender: str | None = None,
+                temoins: list[str] | None = None) -> tuple[str, str]:
     """RCPT TO probe on port 25, WITH catch-all detection.
 
     Returns (status, reason), status ∈ {"ok", "invalid", "catchall", "inconclusive"}:
       ok          — mailbox accepted AND a random control address was rejected (confirmed)
       catchall    — mailbox accepted but a random control address was ALSO accepted, so the
                     domain accepts everything → the specific mailbox is NOT confirmed
-      invalid     — hard 5xx rejection
-      inconclusive— port 25 blocked / timeout / soft error
+      invalid     — hard 5xx rejection, FROM A SERVER PROVEN TO TELL THE TRUTH (see below)
+      inconclusive— port 25 blocked / timeout / soft error / a refusal that proves nothing
+
+    ⚠ UN REFUS NE VAUT « INVALIDE » QUE SI LE SERVEUR ACCEPTE UNE BOÎTE QUI EXISTE (2026-11-11).
+      Mesuré : EDF refuse TOUT quand l'expéditeur est vide (« Rejected by bounce verification »),
+      postmaster@ compris — et répond juste dès qu'on nomme un expéditeur (une adresse publiée
+      acceptée, une adresse au hasard refusée). AXA répond juste mais n'a PAS de postmaster@.
+      Sans témoin accepté, chaque adresse y revenait « morte », réelle comprise.
+      `sender` et `temoins` viennent du profil du domaine quand il existe ; sinon expéditeur vide
+      et postmaster@ pour témoin, comme avant.
     """
     import random
     import string
+    if not _port25_pour(mx_host):
+        return "inconclusive", "port 25 fermé sur ce réseau vers ce serveur : sonde SMTP impossible"
     domain = email.split("@")[-1]
+    if sender is None:
+        profil = _profil_sonde(domain)
+        sender = expediteur_de_sonde() if profil.get("sonde_sender") == "real" else ""
+        if temoins is None and profil.get("sonde_control"):
+            temoins = [profil["sonde_control"]]
+    temoins = [t for t in (temoins or ["postmaster@" + domain]) if t and t.lower() != email.lower()]
     control = "".join(random.choices(string.ascii_lowercase, k=16)) + "@" + domain
     try:
         with smtplib.SMTP(mx_host, 25, timeout=timeout) as s:
             s.ehlo("verify.check")
-            s.mail("")
+            mcode, _ = s.mail(sender or "")
+            if mcode >= 400:
+                return "inconclusive", f"SMTP {mcode} : expéditeur de sonde refusé"
             code, msg = s.rcpt(email)
-            if code >= 500:
-                return "invalid", f"SMTP {code}: {msg.decode(errors='replace')[:80]}"
+            verdict = rcpt_verdict(code, msg.decode(errors="replace"))
+            if verdict == "invalid":
+                for t in temoins[:3]:
+                    try:
+                        tcode, _ = s.rcpt(t)
+                    except smtplib.SMTPException:
+                        tcode = 0
+                    if tcode == 250:
+                        return "invalid", f"SMTP {code}: {msg.decode(errors='replace')[:80]}"
+                return "inconclusive", (f"SMTP {code}, et aucune boîte témoin acceptée : rien ne "
+                                        f"prouve que ce serveur dise vrai")
+            if verdict != "accepted":
+                return verdict, f"SMTP {code}: {msg.decode(errors='replace')[:80]}"
             if code != 250:
                 return "inconclusive", f"SMTP {code} (inconclusive)"
             # Target accepted — probe a random address to detect a catch-all domain.

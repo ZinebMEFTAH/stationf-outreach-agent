@@ -61,13 +61,40 @@ def today_send_counts() -> dict[str, int]:
     return {"cold": 0, "warm": 0}
 
 
-def _record_send(kind: str) -> None:
+def _record_send(kind: str, mailbox: str = "agent") -> None:
     """Increment today's cold or warm counter after a successful real send."""
     p = _counts_path()
     counts = today_send_counts()
     bucket = {"cold": "cold", "application": "application"}.get(kind, "warm")
     counts[bucket] = counts.get(bucket, 0) + 1
+    if kind in ("application", "reply"):
+        boites = box_counts(counts)
+        boites[mailbox] = boites.get(mailbox, 0) + 1
+        counts["boxes"] = boites
     p.write_text(json.dumps(counts))
+
+
+def box_counts(counts: dict | None = None) -> dict[str, int]:
+    """Candidatures et réponses envoyées aujourd'hui, PAR BOÎTE. Avant le 2026-11-03 tout partait
+    de la boîte de l'agent : un compteur sans détail lui est donc attribué en entier."""
+    counts = counts if counts is not None else today_send_counts()
+    if isinstance(counts.get("boxes"), dict):
+        return {k: int(v) for k, v in counts["boxes"].items()}
+    return {"agent": int(counts.get("application", 0))}
+
+
+def pick_mailbox(kind: str) -> str:
+    """Sa boîte d'abord, puis celle de l'agent quand la sienne a eu sa part du jour (sa consigne
+    du 2026-11-03 : « when u feel it is too much on only one, use another one »). '' quand les
+    deux l'ont eue : on ne charge jamais une boîte au-delà pour en épargner une autre."""
+    if kind not in ("application", "reply"):
+        return "agent"
+    vus = box_counts()
+    for boite in ("applications", "agent"):
+        adresse, mot_de_passe = _boite(boite)
+        if adresse and mot_de_passe and vus.get(boite, 0) < config.MAILBOX_DAILY_CAP:
+            return boite
+    return ""
 
 
 # ---------------------------------------------------------------------------
@@ -150,23 +177,37 @@ def _as_paths(attachment_path) -> list[Path]:
     return [Path(p) for p in attachment_path if p]
 
 
+# DEUX BOÎTES (2026-11-03, sa question : « can not u send from my other email ? »). Celle de
+# l'AGENT (EMAIL_ADDRESS) envoie le démarchage et les alertes ; la SIENNE (APPLICATIONS_EMAIL)
+# peut porter ses candidatures et ses réponses, pour que l'employeur lui réponde là où elle lit.
+# Le mot de passe d'application existait déjà — application_inbox.py y lit les réponses.
+MAILBOXES = ("agent", "applications")
+
+
+def _boite(mailbox: str) -> tuple[str, str]:
+    if mailbox == "applications":
+        return config.APPLICATIONS_EMAIL, config.APPLICATIONS_APP_PASSWORD
+    return config.EMAIL_ADDRESS, config.EMAIL_APP_PASSWORD
+
+
 def _build_message(*, to_address: str, subject: str, body: str,
                    attachment_path: Path | list[Path] | None,
                    add_signature: bool = True, add_footer: bool = True,
                    headers: dict[str, str] | None = None,
-                   signature: str | None = None) -> EmailMessage:
+                   signature: str | None = None, sender: str = "") -> EmailMessage:
     msg = EmailMessage()
-    msg["From"] = formataddr((config.FROM_NAME, config.EMAIL_ADDRESS))
+    sender = sender or config.EMAIL_ADDRESS
+    msg["From"] = formataddr((config.FROM_NAME, sender))
     msg["To"] = to_address
     msg["Subject"] = subject
     # Set Date and Message-ID ourselves instead of letting the relay fill them in. Date is
     # required by RFC 5322 and its absence is a spam signal; the Message-ID has to be OURS
     # because the next follow-up quotes it back in In-Reply-To to stay in the same thread.
     msg["Date"] = formatdate(localtime=True)
-    msg["Message-ID"] = make_msgid(domain=(config.EMAIL_ADDRESS.split("@")[-1] or None))
+    msg["Message-ID"] = make_msgid(domain=(sender.split("@")[-1] or None))
     # Replies land in the sending mailbox by default; set it explicitly so a future change
     # to FROM_NAME/EMAIL_ADDRESS cannot silently orphan someone's reply.
-    msg["Reply-To"] = formataddr((config.FROM_NAME, config.EMAIL_ADDRESS))
+    msg["Reply-To"] = formataddr((config.FROM_NAME, sender))
     for k, v in (headers or {}).items():
         if v:
             msg[k] = v
@@ -212,16 +253,20 @@ CONNECT_ATTEMPTS = 3
 def send(*, to_address: str, subject: str, body: str,
          attachment_path: Path | list[Path] | None = None, dry_run: bool = True,
          add_signature: bool = True, add_footer: bool = True,
-         headers: dict[str, str] | None = None, signature: str | None = None) -> SendResult:
+         headers: dict[str, str] | None = None, signature: str | None = None,
+         mailbox: str = "agent") -> SendResult:
     if dry_run:
         return SendResult(ok=True)
-    if not config.EMAIL_ADDRESS or not config.EMAIL_APP_PASSWORD:
-        return SendResult(ok=False, error="EMAIL_ADDRESS / EMAIL_APP_PASSWORD missing")
+    adresse, mot_de_passe = _boite(mailbox)
+    if not adresse or not mot_de_passe:
+        return SendResult(ok=False, error=(
+            "APPLICATIONS_EMAIL / APPLICATIONS_APP_PASSWORD missing" if mailbox == "applications"
+            else "EMAIL_ADDRESS / EMAIL_APP_PASSWORD missing"))
     try:
         msg = _build_message(to_address=to_address, subject=subject, body=body,
                              attachment_path=attachment_path,
                              add_signature=add_signature, add_footer=add_footer,
-                             headers=headers, signature=signature)
+                             headers=headers, signature=signature, sender=adresse)
     except Exception as e:
         return SendResult(ok=False, error=f"could not build the message: {type(e).__name__}: {e}")
     ctx = ssl.create_default_context()
@@ -230,7 +275,7 @@ def send(*, to_address: str, subject: str, body: str,
         try:
             with smtplib.SMTP(config.SMTP_SERVER, config.SMTP_PORT, timeout=30) as smtp:
                 smtp.ehlo(); smtp.starttls(context=ctx); smtp.ehlo()
-                smtp.login(config.EMAIL_ADDRESS, config.EMAIL_APP_PASSWORD)
+                smtp.login(adresse, mot_de_passe)
                 # Past this point a retry could duplicate the mail — never wrap it in the loop.
                 try:
                     smtp.send_message(msg)
@@ -282,7 +327,7 @@ _STRONG_CONF = {"smtp_ok", "api_valid"}
 _GENERIC_OK_CONF = _STRONG_CONF | {"api_risky"}
 
 
-def cap_check(kind: str) -> tuple[bool, str]:
+def cap_check(kind: str, mailbox: str = "") -> tuple[bool, str]:
     """(allowed, reason) for one more send of this kind TODAY. The hard stop.
 
     Until now the caps existed only in the skill prompt — `_record_send` counted sends but
@@ -332,6 +377,11 @@ def cap_check(kind: str) -> tuple[bool, str]:
         if envoyes >= config.APPLICATION_CAP:
             return False, (f"plafond des candidatures atteint : {envoyes}/"
                            f"{config.APPLICATION_CAP} aujourd'hui")
+        # Et la PART DE CHAQUE BOÎTE : c'est la réputation d'une boîte qu'on protège, et deux
+        # boîtes à moitié chargées valent mieux qu'une seule saturée.
+        if mailbox and box_counts(counts).get(mailbox, 0) >= config.MAILBOX_DAILY_CAP:
+            return False, (f"la boîte « {mailbox} » a eu sa part aujourd'hui "
+                           f"({config.MAILBOX_DAILY_CAP}) — --from-box auto passe à l'autre")
     return True, "within today's caps"
 
 
@@ -341,8 +391,21 @@ def send_and_log(*, to_address: str, subject: str, body: str,
                  company: str | None = None,
                  role: str | None = None,
                  strategy: str | None = None,
-                 force: bool = False) -> SendResult:
+                 force: bool = False, mailbox: str = "agent") -> SendResult:
     is_alert = kind == "alert"
+    # « auto » : sa boîte d'abord, l'autre quand elle a eu sa part du jour (pick_mailbox).
+    if mailbox == "auto":
+        mailbox = pick_mailbox(kind)
+        if not mailbox:
+            return SendResult(ok=False, error=(
+                f"les deux boîtes ont eu leur part aujourd'hui ({config.MAILBOX_DAILY_CAP} "
+                f"chacune) — on reprend demain plutôt que d'en surcharger une"))
+    # Sa boîte ne porte que SES conversations : un email froid ou une alerte n'a rien à y faire.
+    if mailbox not in MAILBOXES:
+        return SendResult(ok=False, error=f"unknown mailbox {mailbox!r} (agent | applications)")
+    if mailbox == "applications" and kind not in ("application", "reply"):
+        return SendResult(ok=False, error=(
+            f"--from-box applications is only for her applications and replies, not {kind!r}"))
     # Computed ONCE, before any check: the existence loop below rebinds `attachment_path`
     # to each file in turn, and handing that name to send() afterwards would attach only
     # the last one.
@@ -423,7 +486,7 @@ def send_and_log(*, to_address: str, subject: str, body: str,
         _, addr = parseaddr(to_address)
 
         # ── Daily cap (cheapest check of all — no network, no file scan) ────
-        allowed, why_cap = cap_check(kind)
+        allowed, why_cap = cap_check(kind, mailbox)
         if not allowed and not force:
             return SendResult(ok=False, error=(
                 f"refused by the daily send cap — {why_cap}. This is the anti-spam ceiling "
@@ -529,7 +592,7 @@ def send_and_log(*, to_address: str, subject: str, body: str,
                   attachment_path=pieces, dry_run=dry_run,
                   add_signature=not is_alert,
                   add_footer=(kind == "cold"),
-                  headers=thread_headers, signature=signature)
+                  headers=thread_headers, signature=signature, mailbox=mailbox)
     if not result.ok or dry_run:
         return result
     # Alerts are internal notifications: never logged to the tracker, never
@@ -567,7 +630,7 @@ def send_and_log(*, to_address: str, subject: str, body: str,
             warnings.append(f"DELIVERED but the tracker write failed ({type(e).__name__}: "
                             f"{e}). Do NOT re-send; fix contacts.xlsx and log it by hand.")
         try:
-            _record_send(kind)
+            _record_send(kind, mailbox)
         except Exception as e:
             warnings.append(f"DELIVERED but the daily counter was not incremented "
                             f"({type(e).__name__}: {e}) — today's cap is now understated.")
@@ -618,6 +681,10 @@ def main() -> int:
                         help="alert = internal notification (no footer, not logged, not counted)")
     parser.add_argument("--send", action="store_true",
                         help="Actually transmit. Omit for dry-run.")
+    parser.add_argument("--from-box", default="agent", choices=list(MAILBOXES) + ["auto"],
+                        help="applications = send from HER mailbox (APPLICATIONS_EMAIL), so the "
+                             "employer replies where she reads. auto = hers first, the agent's "
+                             "once hers has had its daily share. Only for --kind application/reply.")
     parser.add_argument("--force", action="store_true",
                         help="Override the daily cap and the duplicate guard. HUMAN USE ONLY "
                              "— for a deliberate one-off. The agent must never pass this: the "
@@ -639,6 +706,7 @@ def main() -> int:
         role=args.role,
         strategy=args.strategy,
         force=args.force,
+        mailbox=args.from_box,
     )
 
     if result.ok:

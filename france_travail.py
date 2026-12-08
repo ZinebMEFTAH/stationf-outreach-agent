@@ -118,8 +118,18 @@ def _get_token() -> str | None:
     return _token
 
 
+# Seulement les offres publiées depuis N jours, quand un appelant le demande (l'éclaireur horaire,
+# scout.py). None = la recherche ordinaire, triée par pertinence : sur sa première page, les
+# offres du jour étaient absentes (14 lignes, 0 de moins de deux jours, mesuré le 2026-11-05).
+# L'API n'accepte que 1, 3, 7, 14 ou 31 : on prend la plus petite qui couvre la demande.
+RECENT_DAYS: int | None = None
+
+
 def _search(token: str, query: str, start: int, count: int = PER_PAGE) -> dict | None:
-    params = urllib.parse.urlencode({"motsCles": query, "range": f"{start}-{start + count - 1}"})
+    champs = {"motsCles": query, "range": f"{start}-{start + count - 1}"}
+    if RECENT_DAYS:
+        champs["publieeDepuis"] = next((j for j in (1, 3, 7, 14, 31) if j >= RECENT_DAYS), 31)
+    params = urllib.parse.urlencode(champs)
     req = urllib.request.Request(f"{SEARCH_URL}?{params}", headers={
         "Authorization": f"Bearer {token}",
         "Accept": "application/json",

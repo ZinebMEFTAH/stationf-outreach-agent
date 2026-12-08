@@ -118,8 +118,16 @@ def _parse_card(card: str) -> dict | None:
     }
 
 
+# Seulement les offres publiées depuis N jours (`f_TPR`, en secondes), quand un appelant le
+# demande — l'éclaireur horaire (scout.py). None = la recherche ordinaire.
+RECENT_DAYS: int | None = None
+
+
 def _search(keywords: str, start: int, location: str = LOCATION) -> list[dict]:
-    qs = urllib.parse.urlencode({"keywords": keywords, "location": location, "start": start})
+    champs = {"keywords": keywords, "location": location, "start": start}
+    if RECENT_DAYS:
+        champs["f_TPR"] = f"r{int(RECENT_DAYS) * 86400}"
+    qs = urllib.parse.urlencode(champs)
     req = urllib.request.Request(
         f"{_API}?{qs}",
         headers={"User-Agent": js.DEFAULT_UA, "Accept": "text/html"},

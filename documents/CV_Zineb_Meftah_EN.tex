@@ -145,7 +145,7 @@
     AI ENGINEER {\color{mutedText}$\cdot$} MLOPS {\color{mutedText}$\cdot$} DEEP LEARNING}\par\vspace{3pt}
   {\color{subtitleColor}\fontsize{9.5pt}{13pt}\selectfont\itshape
     Autonomous AI systems in production $\cdot$ Permanent, fixed-term or apprenticeship\\
-    Available from Oct. 2026 $\cdot$ Île-de-France or fully remote}\par\vspace{5pt}
+    Available immediately $\cdot$ Île-de-France or fully remote}\par\vspace{5pt}
 
   % CONTACT — une seule ligne logique, juste sous l'en-tête, là où tout analyseur
   % de CV cherche les coordonnées. Chaque valeur est un token propre.
@@ -176,10 +176,10 @@ Currently in \textbf{M.Sc. Year 1 MLSD} (Machine Learning for Data Science) at U
   \mainSection{Skills}
   {\fontsize{9pt}{12.5pt}\selectfont
 % @skills
-{\color{mutedText}Languages} \textbf{Python} (Expert), \textbf{C/C++}, \textbf{Java}, \textbf{JavaScript}, \textbf{SQL}\\
+{\color{mutedText}Languages} \textbf{Python} (Expert), \textbf{C/C++}, \textbf{Java}, \textbf{JavaScript}, \textbf{SQL}, \textbf{R}\\
 {\color{mutedText}LLM \& AI} \textbf{RAG}, \textbf{Agents}, \textbf{MCP}, \textbf{Claude API}, \textbf{Vector DB} $\cdot$ {\color{mutedText}ML / DL} \textbf{PyTorch}, \textbf{TensorFlow}, \textbf{Scikit-learn}, \textbf{Transformers}\\
-{\color{mutedText}MLOps} \textbf{Docker}, \textbf{CI/CD}, \textbf{Git}, \textbf{Linux}, \textbf{Cloud} $\cdot$ {\color{mutedText}Data} \textbf{Pandas}, \textbf{NumPy}, \textbf{Embeddings}, \textbf{BM25}, \textbf{Reranking}\\
-{\color{mutedText}Domains} \textbf{NLP}, \textbf{Computer Vision}, \textbf{Reinforcement Learning}, \textbf{Distributed Systems} $\cdot$ {\color{mutedText}Web} \textbf{Flask}, \textbf{Node.js}, \textbf{Next.js}
+{\color{mutedText}MLOps} \textbf{Docker}, \textbf{Kubernetes}, \textbf{CI/CD}, \textbf{Git}, \textbf{Linux}, \textbf{AWS}, \textbf{GCP} $\cdot$ {\color{mutedText}Data} \textbf{Pandas}, \textbf{NumPy}, \textbf{Embeddings}, \textbf{BM25}, \textbf{Reranking}\\
+{\color{mutedText}Domains} \textbf{NLP}, \textbf{Computer Vision}, \textbf{Reinforcement Learning}, \textbf{Distributed Systems} $\cdot$ {\color{mutedText}Web} \textbf{Flask}, \textbf{FastAPI}, \textbf{Node.js}, \textbf{Next.js}
 % @endskills
 \par
   }
@@ -203,6 +203,28 @@ Currently in \textbf{M.Sc. Year 1 MLSD} (Machine Learning for Data Science) at U
 % @bullets id=outreach-agent
     \cvBullets{
       \cvItem{Running \textbf{unattended on a VM since May 2026}: \textbf{3,380 postings} tracked, \textbf{2,150 companies} contacted $\cdot$ verifies every address, self-throttles against spam, learns what earns replies $\cdot$ \textbf{Python} $\cdot$ \textbf{Claude API} $\cdot$ \textbf{Playwright} $\cdot$ \textbf{Google Cloud} $\to$ \href{https://github.com/ZinebMEFTAH/stationf-outreach-agent}{GitHub}}
+    }
+% @endbullets
+  }
+% @endcvblock
+
+% @cvblock id=speculative-decoding rank=1 focus=ai,mlops
+  \cvProject{Speculative Decoding Lab -- LLM Inference Optimisation}
+    {2026 -- ongoing}{%
+% @bullets id=speculative-decoding
+    \cvBullets{
+      \cvItem{Speculative decoding \textbf{implemented by hand} (Qwen3-0.6B $\to$ 1.7B, \textbf{KV cache} cropped on every rejection): output \textbf{identical token for token} to the reference, \textbf{37 tests} $\cdot$ next: training \textbf{Medusa heads} $\cdot$ \textbf{PyTorch} $\cdot$ \textbf{Transformers}}
+    }
+% @endbullets
+  }
+% @endcvblock
+
+% @cvblock id=tokenwise rank=1 focus=backend,mlops,fullstack
+  \cvProject{TokenWise -- Distributed LLM Gateway (pair project)}
+    {2026 -- ongoing}{%
+% @bullets id=tokenwise
+    \cvBullets{
+      \cvItem{\textbf{Semantic cache} in front of an LLM (\textbf{pgvector}): a question already asked in other words gets the validated answer with no model call $\cdot$ my part: gateway (API keys, quotas, token billing), cache, \textbf{Kubernetes} $\cdot$ \textbf{FastAPI} $\cdot$ \textbf{PostgreSQL} $\to$ \href{https://github.com/ZinebMEFTAH/TokenWise}{GitHub}}
     }
 % @endbullets
   }
@@ -242,14 +264,25 @@ Currently in \textbf{M.Sc. Year 1 MLSD} (Machine Learning for Data Science) at U
   }
 % @endcvblock
 
+% @cvblock id=electricity-ts rank=2 focus=data
+  \cvProject{Electricity Consumption -- Time Series (pair project)}
+    {2026 -- ongoing}{%
+% @bullets id=electricity-ts
+    \cvBullets{
+      \cvItem{Electricity billing of mobile-network sites: data audit, \textbf{billing anomaly detection} (overlapping periods, duplicates, abnormal durations), monthly series per site, \textbf{SARIMA} forecasting in progress $\cdot$ \textbf{R} $\cdot$ \textbf{R Markdown}}
+    }
+% @endbullets
+  }
+% @endcvblock
+
   \mainSection{Education}
   \cvEntry{Université Paris Cité}
     {M.Sc. MLSD -- Machine Learning for Data Science (Year 1 + Year 2)}
     {2026 -- 2028}{%
 % @bullets id=universite-paris-cite
     \cvBullets{
-      \cvItem{\textbf{24-month apprenticeship} (M1 + M2, same employer) $\cdot$ 3 days university / 2 days company, then \textbf{full time in company from April}}
-      \cvItem{Coursework \textbf{Machine Learning} supervised, unsupervised, semi-supervised $\cdot$ \textbf{Deep Learning} $\cdot$ \textbf{Computer Vision} $\cdot$ \textbf{Generative AI} $\cdot$ \textbf{NLP} \& embeddings $\cdot$ \textbf{Time series} $\cdot$ \textbf{Anomaly detection} $\cdot$ \textbf{Recommender Systems} $\cdot$ \textbf{Reinforcement} \& \textbf{Graph learning} $\cdot$ \textbf{Big Data} \& distributed programming $\cdot$ \textbf{Cloud} $\cdot$ \textbf{Containerisation} $\cdot$ \textbf{Packaging} $\cdot$ \textbf{Business Intelligence}}
+      \cvItem{\textbf{Seeking a 24-month apprenticeship} (M1 + M2) $\cdot$ 3 days university / 2 days company, then \textbf{full time in company from April}}
+      \cvItem{This semester \textbf{Cloud} (AWS) $\cdot$ \textbf{Containerisation} $\cdot$ \textbf{Big Data} (Spark) $\cdot$ distributed programming $\cdot$ \textbf{supervised ML} $\cdot$ \textbf{Time series} $\cdot$ Coursework \textbf{Deep Learning} $\cdot$ \textbf{Computer Vision} $\cdot$ \textbf{Generative AI} $\cdot$ \textbf{NLP} \& embeddings $\cdot$ unsupervised, semi-supervised $\cdot$ \textbf{Anomaly detection} $\cdot$ \textbf{Recommender Systems} $\cdot$ \textbf{Reinforcement} \& \textbf{Graph learning} $\cdot$ \textbf{Packaging} $\cdot$ \textbf{Business Intelligence}}
     }
 % @endbullets
   }
@@ -264,7 +297,7 @@ Currently in \textbf{M.Sc. Year 1 MLSD} (Machine Learning for Data Science) at U
 % @endbullets
   }
 
-  \cvEntry{ENSIA -- Higher National School of AI, Algiers}
+  \cvEntry{Higher National School of Artificial Intelligence - ENSIA, Algiers}
     {\textbf{Preparatory class} for the engineering cycle -- 120 ECTS, fully taught in English}
     {2022 -- 2024}{%
 % @bullets id=ensia-higher-national-scho

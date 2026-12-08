@@ -45,7 +45,7 @@ def _rows(text: str) -> list[tuple[str, str]]:
 
 
 def log(company: str, role: str, channel: str = "—", pack: str = "—",
-        when: str | None = None) -> dict:
+        when: str | None = None, location: str = "") -> dict:
     """Append one application and PROVE it parses. Returns {'n', 'section', 'parsed'}.
 
     Raises if the row does not read back through the real parser — a silent failure here means
@@ -53,21 +53,37 @@ def log(company: str, role: str, channel: str = "—", pack: str = "—",
     """
     text = LOG.read_text(encoding="utf-8") if LOG.exists() else "# Application log — Zineb Meftah\n"
     before = len(_rows(text))
+    # « | » EST LE SÉPARATEUR DU TABLEAU (2026-11-08). « Business Developer BtoB | IA, Cloud »
+    # (BE CLOUD) et « Data Engineer (H/F) | Alternance » (Liora) ont écrit une colonne de trop :
+    # le titre lu était coupé au premier « | », et le poste n'était plus reconnu.
+    company, role, location, channel, pack = (str(x or "").replace("|", "/")
+                                              for x in (company, role, location, channel, pack))
     day = when or date.today().isoformat()
 
     # ALREADY THERE? The row is matched, not keyed, because the same posting gets written
     # twice with a slightly different tail — Green-Got as "— 24 mois (M1+M2)" and then as
     # ", **24 mois (M1+M2)**", Hymalaia with and without the salary. Two rows for one
     # application inflate the count, and applied_verdict may then recognise only one
-    # wording, so the posting can come back around. Same two-factor test brief.py uses.
+    # wording, so the posting can come back around.
+    # ⚠ A DUPLICATE MUST CONTAIN EVERY WORD OF THIS TITLE (2026-11-08). The old test counted the
+    #   CITY and accepted 60 % of the words: « Data Engineer - en Alternance, Massy » shared
+    #   « data » and « massy » with her older Carrefour « Data Analyste Import, Massy », so a
+    #   DIFFERENT posting was refused as a duplicate and never written. Same on 2026-11-04 for
+    #   her seven Aivancity applications (« Data Engineer - Finance » against « - BTP »). The VM's
+    #   hourly scout reads only this log, so it emailed her the Carrefour role as a top alert a
+    #   month after she had applied to it twice. A false "duplicate" LOSES an application; a
+    #   false "new" only adds a row — hence the title alone (the place is passed apart, as
+    #   `location`) and a strict subset, not a share.
     try:
         import brief as _b
-        want_c, want_r = _b._tokens(company), _b._tokens(role)
+        want_c, want_r = _b._co_tokens(company), _b._tokens(role)
+        kind = _b._kind(role)
         for have_c, have_r in _rows(text):
-            if not _b._same_employer(want_c, _b._tokens(have_c)):
+            if not want_r or not _b._same_employer(want_c, _b._co_tokens(have_c)):
                 continue
-            hr = _b._tokens(have_r)
-            if want_r and len(want_r & hr) / max(1, len(want_r)) >= 0.6:
+            if kind and _b._kind(have_r) not in (None, kind):
+                continue
+            if want_r <= _b._tokens(have_r):
                 return {"n": before, "section": "", "parsed": before,
                         "duplicate": f"{have_c} — {have_r.strip()}"}
     except Exception:
@@ -80,7 +96,8 @@ def log(company: str, role: str, channel: str = "—", pack: str = "—",
         text = text.rstrip() + f"\n\n---\n\n{header}\n\n### ✅ Submitted\n\n{table}"
 
     # Number continues across the WHOLE file, so the numbering matches what she has really sent.
-    row = (f"| {before + 1} | **{company.strip()}** | {role.strip()} | "
+    shown = f"{role.strip()}, {location.strip()}" if location.strip() else role.strip()
+    row = (f"| {before + 1} | **{company.strip()}** | {shown} | "
            f"{channel.strip()} | {pack.strip()} |\n")
 
     # Insert at the end of this session's table: the last consecutive table line after the header.
@@ -241,10 +258,10 @@ def _find(d: dict, company: str, role: str) -> str | None:
     employer must match, role must overlap.
     """
     import brief
-    want_c, want_r = brief._tokens(company), brief._tokens(role)
+    want_c, want_r = brief._co_tokens(company), brief._tokens(role)
     best, best_score = None, 0.0
     for k, e in d.items():
-        if not brief._same_employer(want_c, brief._tokens(e.get("company", ""))):
+        if not brief._same_employer(want_c, brief._co_tokens(e.get("company", ""))):
             continue
         have_r = brief._tokens(e.get("role", ""))
         # NORMALISÉ PAR LE PLUS PETIT DES DEUX, pas par la requête seule. Le score n'était
@@ -385,14 +402,19 @@ if __name__ == "__main__":
     if len(sys.argv) >= 4 and sys.argv[1] == "log":
         args = sys.argv[2:]
         kw = {}
-        for flag in ("--channel", "--pack", "--when"):
+        for flag in ("--channel", "--pack", "--when", "--location"):
             if flag in args:
                 i = args.index(flag)
                 kw[flag[2:]] = args[i + 1]
                 del args[i:i + 2]
         got = log(args[0], args[1], **kw)
-        print(f"✅ logged as #{got['n']} under {got['section']} "
-              f"— the queue will not offer it again")
+        if got.get("duplicate"):
+            # It used to print "✅ logged as #N" here too, with an empty section: a refusal
+            # reported as a success.
+            print(f"= already in the log ({got['duplicate']}) — nothing written")
+        else:
+            print(f"✅ logged as #{got['n']} under {got['section']} "
+                  f"— the queue will not offer it again")
     elif len(sys.argv) >= 2 and sys.argv[1] == "due":
         backfill_dates()
         rows = due(int(sys.argv[2]) if len(sys.argv) > 2 else FOLLOWUP_DAYS)

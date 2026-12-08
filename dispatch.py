@@ -105,7 +105,10 @@ def main(argv=None) -> int:
 
     # Yesterday's unsent drafts are never carried forward: they open on a posting that is another
     # day older, against a cap that already reset.
-    expired = outbox.expire_stale()
+    # ⚠ `--day` N'EXPIRE PAS LE JOUR QU'ON LUI DEMANDE (2026-11-02) : rattraper un jour passé
+    #   expirait d'abord ses emails, puis annonçait « nothing due ». Seuls les jours ANTÉRIEURS
+    #   à celui demandé expirent ; sans --day, rien ne change.
+    expired = outbox.expire_stale(before=_dt.date.fromisoformat(a.day) if a.day else None)
     if expired:
         print(f"[dispatch] expired {expired} unsent draft(s) from previous days")
 

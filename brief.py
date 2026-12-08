@@ -68,12 +68,29 @@ def _tokens(text: str) -> set[str]:
     return {w for w in re.split(r"[^a-z0-9]+", folded) if len(w) > 2}
 
 
+def _co_tokens(name: str) -> set[str]:
+    """Les mots d'un nom d'EMPLOYEUR, jamais vide pour un nom non vide (2026-11-06).
+
+    `_tokens` est écrit pour les intitulés : il retire « france », « poste » et tout mot de deux
+    lettres. « FM FRANCE », « E.T.A.I. », « EY », « SG », « la Poste » y devenaient l'ensemble
+    VIDE, et `_same_employer` répond non sur du vide : une candidature déjà envoyée chez eux
+    n'était jamais reconnue — l'offre restait proposée, et l'éclaireur pouvait l'annoncer.
+    """
+    mots = _tokens(name)
+    if mots:
+        return mots
+    colle = re.sub(r"[^a-z0-9]+", "", ls._fold(name or ""))
+    return {colle} if colle else set()
+
+
 # Words that name an industry, a place or a legal form rather than an employer. A match resting
 # on one of these alone is not evidence: "Air France" and "France Travail" share exactly one
-# token, and so do "Crédit Agricole CIB" and "Société Générale CIB".
+# token, and so do "Crédit Agricole CIB" and "Société Générale CIB". « société » non plus
+# (2026-11-05) : « Societe Qui N Existe Pas » se retrouvait sur sa candidature Société Générale.
 _GENERIC_CO = frozenset("""
 france french paris europe european international monde world global emea idf
 sas sarl sasu plc inc ltd llc gmbh spa group groupe holding company compagnie cie corp
+societe societes
 corporation corporate enterprise entreprise filiale
 bank banque banking assurance assurances investment finance financial financiere capital
 conseil consulting consultants services service solutions solution partners partenaires
@@ -137,7 +154,7 @@ def _applied() -> list[tuple[set[str], set[str], str | None]]:
     except Exception:
         return []
     rows = re.findall(r"^\|\s*\d+\s*\|\s*\*\*(.+?)\*\*\s*\|\s*([^|]*)\|", txt, re.M)
-    return [(_tokens(c), _tokens(r), _kind(r)) for c, r in rows]
+    return [(_co_tokens(c), _tokens(r), _kind(r)) for c, r in rows]
 
 
 def applied_verdict(lead: dict, applied: list) -> str:
@@ -149,7 +166,7 @@ def applied_verdict(lead: dict, applied: list) -> str:
     role to match too is also what makes the fuzzy employer match safe: a wrong company match
     then costs a flag, never a lead.
     """
-    ct, rt = _tokens(lead.get("company") or ""), _tokens(lead.get("role") or "")
+    ct, rt = _co_tokens(lead.get("company") or ""), _tokens(lead.get("role") or "")
     hit = ""
     for a_co, a_role, a_kind in applied:
         if not _same_employer(ct, a_co):

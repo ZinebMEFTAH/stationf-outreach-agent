@@ -25,9 +25,12 @@ sync_pull || true   # alerte en interne ; on envoie quand même ce qui est déj�
 "$@"
 rc=$?
 
-# Le statut de chaque élément (sent / refused) et la ligne du suivi reviennent sur le Mac.
+# Le statut de chaque élément (sent / refused) et la ligne du suivi reviennent sur le Mac — et,
+# depuis le 2026-11-05, ce que l'éclaireur horaire (scout.py) a trouvé, que son site lit sur
+# GitHub. Le message de commit porte le nom du job : « scout » et « dispatch » se distinguent.
 PUSH_OK=0
-sync_push "dispatch: $(date -u +%F)" outbox/ contacts.xlsx && PUSH_OK=1
+JOB="$(basename "${2:-job}" .py)"
+sync_push "${JOB}: $(date -u +%F' '%H:%M)" outbox/ contacts.xlsx scout/ && PUSH_OK=1
 
 # ⚠ LE BATTEMENT DE CŒUR VIT ICI (2026-10-30). Il n'était émis que par run_agent.sh, qui n'est
 #   plus planifié depuis le 2026-10-08 : même configuré, rien n'aurait pingé, et une VM arrêtée

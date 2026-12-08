@@ -271,8 +271,12 @@ def discover_http(max_pages: int | None = None) -> list[js.JobListing]:
     for category, query in _sl.plan(NAME, list(ALTERNANCE_QUERIES.items())
                                    + list(QUERIES.items())):
         added = 0
+        # Une requête « stage … » cherche des STAGES (2026-11-05) : avec le filtre de contrat
+        # « Alternance » que toutes les autres portent, « stage data » rendait 4 alternances
+        # au lieu de 30 stages. Les requêtes du digest ne commencent jamais par « stage ».
+        contrat = "Stage" if re.match(r"\s*stages?\b", query, re.I) else "Alternance"
         for n in range(1, pages + 1):
-            rows = _http_search(query, n)
+            rows = _http_search(query, n, contract=contrat)
             if not rows:
                 break
             for r in rows:
@@ -287,6 +291,8 @@ def discover_http(max_pages: int | None = None) -> list[js.JobListing]:
                     category=cat, source=NAME, location=r["location"] or None,
                     meta={"contract": ("alternance"
                                        if re.search(r"alternan|apprenti", r["contract"], re.I)
+                                       else "internship" if re.search(r"\bstage", r["contract"],
+                                                                      re.I)
                                        else ""),
                           "posted": r.get("posted", "")}))
                 added += 1

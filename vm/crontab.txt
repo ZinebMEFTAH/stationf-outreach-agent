@@ -39,6 +39,15 @@ PATH=/usr/local/bin:/usr/bin:/bin
 # jamais maintenant — c'est ainsi qu'elle saura qu'un employeur a répondu à une candidature.
 0 9,13,16 * * 1-5  cd __REPO_DIR__ && __REPO_DIR__/venv/bin/python reply_alert.py --send >> __REPO_DIR__/logs/replies.log 2>&1
 
+# ── L'ÉCLAIREUR, TOUTES LES HEURES (2026-11-05, sa demande) ───────────────────────────────────
+# « each hour it searches for new offers that are pertinent and good for me, if there are any good
+# new ones send me a mail … do not send any just to send ». scout.py : du code pur (zéro Claude,
+# zéro Hunter), deux requêtes par board, un email SEULEMENT pour une offre notée 90 ou plus ; ce
+# qu'il garde part sur GitHub (scout/), d'où son site l'ajoute à « ★ À postuler ».
+# À :20, pour ne jamais croiser dans git l'envoi de 5h et 6h. 6h-20h UTC = 7h20-21h20 à Paris
+# l'hiver, 8h20-22h20 l'été.
+20 6-20 * * *  cd __REPO_DIR__ && bash __REPO_DIR__/vm/sync_then.sh __REPO_DIR__/venv/bin/python scout.py --send >> __REPO_DIR__/logs/scout.log 2>&1
+
 # ── SES CANDIDATURES, À 7H LE LENDEMAIN (2026-10-08, son choix) ──────────────────────────────
 # « when i click send the email after finishing modifying it, it should automatically send to all
 # emails u could find scheduled 7 am to the next morning ». Elle met en file depuis l'interface

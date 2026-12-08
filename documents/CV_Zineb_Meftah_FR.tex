@@ -151,7 +151,7 @@
     AI ENGINEER {\color{mutedText}$\cdot$} MLOPS {\color{mutedText}$\cdot$} DEEP LEARNING}\par\vspace{3pt}
   {\color{subtitleColor}\fontsize{9.5pt}{13pt}\selectfont\itshape
     Systèmes IA autonomes en production $\cdot$ CDI, CDD ou alternance\\
-    Disponible dès oct. 2026 $\cdot$ Île-de-France ou télétravail}\par\vspace{5pt}
+    Disponible immédiatement $\cdot$ Île-de-France ou télétravail}\par\vspace{5pt}
 
   % CONTACT — une seule ligne logique, juste sous l'en-tête, là où tout analyseur
   % de CV cherche les coordonnées. Chaque valeur est un token propre.
@@ -184,10 +184,10 @@ En \textbf{M1 MLSD} (Machine Learning pour la Science des Données) à l'Univers
   \mainSection{Compétences}
   {\fontsize{9pt}{12.5pt}\selectfont
 % @skills
-{\color{mutedText}Langages} \textbf{Python} (Expert), \textbf{C/C++}, \textbf{Java}, \textbf{JavaScript}, \textbf{SQL}\\
+{\color{mutedText}Langages} \textbf{Python} (Expert), \textbf{C/C++}, \textbf{Java}, \textbf{JavaScript}, \textbf{SQL}, \textbf{R}\\
 {\color{mutedText}LLM \& IA} \textbf{RAG}, \textbf{Agents}, \textbf{MCP}, \textbf{Claude API}, \textbf{Vector DB} $\cdot$ {\color{mutedText}ML / DL} \textbf{PyTorch}, \textbf{TensorFlow}, \textbf{Scikit-learn}, \textbf{Transformers}\\
-{\color{mutedText}MLOps} \textbf{Docker}, \textbf{CI/CD}, \textbf{Git}, \textbf{Linux}, \textbf{Cloud} $\cdot$ {\color{mutedText}Données} \textbf{Pandas}, \textbf{NumPy}, \textbf{Embeddings}, \textbf{BM25}, \textbf{Reranking}\\
-{\color{mutedText}Domaines} \textbf{NLP}, \textbf{Vision par ordinateur}, \textbf{Reinforcement Learning}, \textbf{Systèmes distribués} $\cdot$ {\color{mutedText}Web} \textbf{Flask}, \textbf{Node.js}, \textbf{Next.js}
+{\color{mutedText}MLOps} \textbf{Docker}, \textbf{Kubernetes}, \textbf{CI/CD}, \textbf{Git}, \textbf{Linux}, \textbf{AWS}, \textbf{GCP} $\cdot$ {\color{mutedText}Données} \textbf{Pandas}, \textbf{NumPy}, \textbf{Embeddings}, \textbf{BM25}, \textbf{Reranking}\\
+{\color{mutedText}Domaines} \textbf{NLP}, \textbf{Vision par ordinateur}, \textbf{Reinforcement Learning}, \textbf{Systèmes distribués} $\cdot$ {\color{mutedText}Web} \textbf{Flask}, \textbf{FastAPI}, \textbf{Node.js}, \textbf{Next.js}
 % @endskills
 \par
   }
@@ -216,12 +216,34 @@ En \textbf{M1 MLSD} (Machine Learning pour la Science des Données) à l'Univers
   }
 % @endcvblock
 
+% @cvblock id=speculative-decoding rank=1 focus=ai,mlops
+  \cvProject{Speculative Decoding Lab -- Optimisation de l'inférence LLM}
+    {2026 -- en cours}{%
+% @bullets id=speculative-decoding
+    \cvBullets{
+      \cvItem{Décodage spéculatif \textbf{implémenté à la main} (Qwen3-0.6B $\to$ 1.7B, \textbf{KV cache} élagué à chaque rejet) : sortie \textbf{identique token par token} à la référence, \textbf{37 tests} $\cdot$ suite : entraîner des \textbf{têtes Medusa} $\cdot$ \textbf{PyTorch} $\cdot$ \textbf{Transformers}}
+    }
+% @endbullets
+  }
+% @endcvblock
+
+% @cvblock id=tokenwise rank=1 focus=backend,mlops,fullstack
+  \cvProject{TokenWise -- Passerelle LLM distribuée (binôme)}
+    {2026 -- en cours}{%
+% @bullets id=tokenwise
+    \cvBullets{
+      \cvItem{\textbf{Cache sémantique} devant un LLM (\textbf{pgvector}) : une question déjà posée autrement reçoit la réponse validée sans appel au modèle $\cdot$ ma part : passerelle (clés API, quotas, facturation au token), cache, \textbf{Kubernetes} $\cdot$ \textbf{FastAPI} $\cdot$ \textbf{PostgreSQL} $\to$ \href{https://github.com/ZinebMEFTAH/TokenWise}{GitHub}}
+    }
+% @endbullets
+  }
+% @endcvblock
+
 % @cvblock id=ams-monitoring rank=1 focus=mlops,backend
   \cvProject{AMS -- Monitoring Distribu\'e Multi-Serveurs}
     {Juin 2025}{%
 % @bullets id=ams-monitoring
     \cvBullets{
-      \cvItem{Supervision temps r\'eel de serveurs Linux : sondes CPU/RAM/disque/processus, d\'etection d'alertes, dashboard Flask $\cdot$ \textbf{9 t\^aches cron} (sondes, synchronisation distante, rotation des sauvegardes, purge des logs) $\cdot$ \textbf{Python} (psutil) $\cdot$ \textbf{Bash} $\cdot$ \textbf{Linux} $\cdot$ \textbf{SCP/SSH} $\to$ \href{https://github.com/ZinebMEFTAH/Servers-Monitoring-System}{GitHub}}
+      \cvItem{Supervision temps r\'eel de serveurs Linux : sondes CPU/RAM/disque/processus, d\'etection d'alertes, dashboard Flask $\cdot$ \textbf{9 t\^aches cron} (sondes, synchro distante, rotation des sauvegardes, purge des logs) $\cdot$ \textbf{Python} (psutil) $\cdot$ \textbf{Bash} $\cdot$ \textbf{Linux} $\cdot$ \textbf{SCP/SSH} $\to$ \href{https://github.com/ZinebMEFTAH/Servers-Monitoring-System}{GitHub}}
     }
 % @endbullets
   }
@@ -272,14 +294,25 @@ En \textbf{M1 MLSD} (Machine Learning pour la Science des Données) à l'Univers
   }
 % @endcvblock
 
+% @cvblock id=electricity-ts rank=2 focus=data
+  \cvProject{Consommation électrique -- Séries temporelles (binôme)}
+    {2026 -- en cours}{%
+% @bullets id=electricity-ts
+    \cvBullets{
+      \cvItem{Facturation électrique des sites d'un réseau mobile : audit des données, \textbf{détection d'anomalies de facturation} (périodes chevauchantes, doublons, durées anormales), séries mensuelles par site, prévision \textbf{SARIMA} en cours $\cdot$ \textbf{R} $\cdot$ \textbf{R Markdown}}
+    }
+% @endbullets
+  }
+% @endcvblock
+
   \mainSection{Formation}
   \cvEntry{Université Paris Cité}
     {Master MLSD -- Machine Learning pour la Science des Données (M1 + M2)}
     {2026 -- 2028}{%
 % @bullets id=universite-paris-cite
     \cvBullets{
-      \cvItem{\textbf{Alternance sur 24 mois} (M1 + M2, même entreprise) $\cdot$ 3 j université / 2 j entreprise, puis \textbf{temps plein en entreprise dès avril}}
-      \cvItem{Au programme \textbf{Machine Learning} supervisé, non supervisé, semi-supervisé $\cdot$ \textbf{Deep Learning} $\cdot$ \textbf{Computer Vision} $\cdot$ \textbf{IA générative} $\cdot$ \textbf{NLP} \& embeddings $\cdot$ \textbf{Séries temporelles} $\cdot$ \textbf{Détection d'anomalies} $\cdot$ \textbf{Recommender Systems} $\cdot$ \textbf{Reinforcement} \& \textbf{Graph learning} $\cdot$ \textbf{Big Data} \& programmation distribuée $\cdot$ \textbf{Cloud} $\cdot$ \textbf{Conteneurisation} $\cdot$ \textbf{Packaging} $\cdot$ \textbf{Business Intelligence}}
+      \cvItem{\textbf{Alternance recherchée sur 24 mois} (M1 + M2) $\cdot$ 3 j université / 2 j entreprise, puis \textbf{temps plein en entreprise dès avril}}
+      \cvItem{Ce semestre \textbf{Cloud} (AWS) $\cdot$ \textbf{Conteneurisation} $\cdot$ \textbf{Big Data} (Spark) $\cdot$ programmation distribuée $\cdot$ \textbf{ML supervisé} $\cdot$ \textbf{Séries temporelles} $\cdot$ Au programme \textbf{Deep Learning} $\cdot$ \textbf{Computer Vision} $\cdot$ \textbf{IA générative} $\cdot$ \textbf{NLP} \& embeddings $\cdot$ non supervisé, semi-supervisé $\cdot$ \textbf{Détection d'anomalies} $\cdot$ \textbf{Recommender Systems} $\cdot$ \textbf{Reinforcement} \& \textbf{Graph learning} $\cdot$ \textbf{Packaging} $\cdot$ \textbf{Business Intelligence}}
     }
 % @endbullets
   }
@@ -294,7 +327,7 @@ En \textbf{M1 MLSD} (Machine Learning pour la Science des Données) à l'Univers
 % @endbullets
   }
 
-  \cvEntry{ENSIA -- École Nationale Supérieure d'IA, Alger}
+  \cvEntry{École Nationale Supérieure d'Intelligence Artificielle - ENSIA, Alger}
     {\textbf{Classe préparatoire} intégrée au cycle ingénieur -- 120 ECTS, cursus entièrement en anglais}
     {2022 -- 2024}{%
 % @bullets id=ensia-ecole-nationale-supe

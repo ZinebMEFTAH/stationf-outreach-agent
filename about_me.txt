@@ -35,7 +35,9 @@ PROFILE DATA: MEFTAH ZINEB
 - Finishing L3 Informatique (Parcours IA) at Avignon University (CERI).
 - Academic Record: Ranked 1st (Major de Promotion / Valedictorian) in both L2 and L3
   out of 126 students. Academic average >15/20. Top 1 in every semester.
-- Preparatory Cycle: 2 years at ENSIA (Higher National School of AI, Algiers).
+- Preparatory Cycle: 2 years at the Higher National School of Artificial Intelligence - ENSIA (Algiers).
+  Always written with its full name (her request, 2026-11-10); in French: École Nationale
+  Supérieure d'Intelligence Artificielle - ENSIA.
   Ultra-selective national elite AI engineering school, cursus entirely in English.
   120 ECTS validated with Mention Très Bien.
 - Languages: English (C2 — **LanguageCert Level 3 ESOL International**, PeopleCert, Ofqual-regulated,
@@ -52,6 +54,30 @@ Also admitted (context only — never list these, they dilute the message):
 - Université Paris Cité: M1 Génie informatique en alternance
 - Université Paris 8: M1 Ingénierie en Intelligence Artificielle (IIA)
 - Université de Rennes (ISTIC): M1 Intelligence artificielle et applications
+
+M1 MLSD — MODULES SHE IS TAKING THIS SEMESTER (autumn 2026, read from her course folders on
+2026-12-07: slides, her own revision notes, TPs). These are CURRENT coursework, not "au programme":
+she has had the lectures and done the practicals, so she can talk about them in an interview.
+- Cloud Computing — AWS Academy Cloud Foundations. Studied with her own notes: modules 1-6
+  (cloud concepts, economics and billing, global infrastructure, shared responsibility / IAM /
+  security, VPC networking and content delivery, compute: EC2, Lambda, Elastic Beanstalk).
+  Modules 7-10 (storage, databases, architecture, scaling) come next — do not claim them yet.
+- Technologies de Conteneurisation — Linux command line, Git (branches, merges, collaboration),
+  Docker and docker-compose; 4 TPs plus an object-detection TP run in a container.
+- Programmation distribuée (Benoît Charroux) — cloud-native architecture, web services, REST/gRPC,
+  microservices on Kubernetes with an Istio mesh. Project: TokenWise (#20 below).
+- Big Data Analytics (Stanislas Morbieu) — the 5 Vs, distributed storage and computation, Apache
+  Spark: architecture, RDDs, transformations/actions, distributed aggregation, shared variables,
+  Spark SQL and DataFrames.
+- Supervised Learning / data mining — evaluating classifiers, decision trees (CART, CHAID), SVM,
+  simple and multiple linear regression, binary and multiclass logistic regression; notebooks in
+  both Python and R.
+- Time Series — forecasting, ARIMA/SARIMA order identification (p, q, P, Q). Project: electricity
+  consumption (#21 below).
+- Probabilités & Statistique — descriptive statistics, probability, inference; in R.
+- Advanced Python programming — Python, OOP, scientific computing (NumPy), tables and
+  visualisation, pytest.
+- Descriptive statistics in R (univariate and bivariate) with an R Shiny app. Project: #23 below.
 
 --- INTERNSHIP — GE HEALTHCARE, PARIS (May–July 2026, COMPLETED) ---
 Role: AI & MLOps Engineer Intern (finished end of July 2026 — speak about it in the past tense)
@@ -716,6 +742,100 @@ Link: https://huggingface.co/blog/zino36/tags-generation-dataset-article
     GitHub: https://github.com/ZinebMEFTAH/SuperMarket
 
 =======================================================================
+=== M1 PROJECTS 2026-2027 — IN PROGRESS (added 2026-12-07) ===
+=======================================================================
+Read the STATUS line of each before writing about it. Say what is DONE in the past tense and
+what is planned as planned. Never turn a planned stage into a result.
+
+19. SPECULATIVE DECODING LAB — LLM inference optimisation, from scratch [IN PROGRESS, solo]
+   Her own long-running project, built stage by stage from a written roadmap: understand, implement,
+   test, benchmark and explain how LLM inference is accelerated, instead of calling an API.
+   STATUS: stages 0-3 done (baseline, classic speculative decoding, first benchmark). Next: training
+   Medusa prediction heads, then alternative drafters. She intends to take it to the end.
+
+   What is built (verifiable in the code):
+   - Reference baseline: greedy generation with Qwen3-1.7B-Base, fixed prompt set (plain text, code,
+     story), every run recorded with model ID, dtype, device and library versions.
+   - Classic speculative decoding, greedy, written by hand from her own specification
+     (docs/classic_speculative_decoding_v1.md): a draft model (Qwen3-0.6B-Base) proposes up to K
+     tokens, the target checks them in ONE forward pass, accepted prefix + correction or bonus token.
+     Tokenizer compatibility of the pair checked by a script first.
+   - KV cache handled by hand on the target: it holds the committed sequence and is cropped after
+     each round so rejected draft tokens never stay in it.
+   - Correctness proven, not assumed: the output is IDENTICAL token for token to plain greedy
+     decoding of the target, for K=1 and K=4. 37 unit tests (acceptance, correction, EOS,
+     max-length boundaries, cache cropping) — all pass.
+   - Benchmark with discipline: warm-up pass, 3 repetitions, medians, min/max, MPS synchronisation
+     around the timer, raw results saved as JSON.
+   - THE HONEST RESULT, and it is a good interview story: on her 8 GB Apple Silicon Mac (MPS,
+     float16) speculative decoding is currently SLOWER — about 5.7 tokens/s against 13.1 for the
+     target alone. Small models on one laptop GPU: the target's forward pass is cheap, so the
+     draft's sequential steps (no draft cache yet) cost more than verification saves. That is
+     exactly the trade-off the project exists to measure. NEVER write that it speeds anything up.
+
+   Planned (roadmap — speak of it as planned): Medusa extra heads on a frozen base model, with
+   targets at correct position offsets, per-head loss, training/validation curves; candidate trees
+   and tree-attention verification; prompt-lookup and self-speculative (LayerSkip) drafters in one
+   comparison matrix; technical article + Hugging Face write-up.
+   Stack: Python, PyTorch, Hugging Face Transformers, Qwen3, unittest.
+   GitHub: https://github.com/ZinebMEFTAH/Speculative-Decoding-Lab-From-Algorithms-to-LLM-Inference-Optimization
+   (⚠ as of 2026-12-07 the repo is EMPTY on GitHub — the code is only on her Mac. Do not send the
+   link until it is pushed.)
+
+---
+
+20. TOKENWISE — Distributed LLM gateway with a semantic cache [IN PROGRESS, binôme]
+   M1 Programmation distribuée project (Benoît Charroux), with Therence Thai. Deadline 31 Jan 2027.
+   A gateway in front of an LLM for a customer-support platform: it recognises a question already
+   asked in other words and returns the validated answer without calling the model; per-team API
+   keys, daily token quotas and usage accounting.
+   STATUS: inference service, database, semantic cache and gateway written and deployed on
+   Kubernetes (minikube). Istio mesh, CI and the demo frontend still to come.
+   HER part (her commits, Dec 2026):
+   - Gateway (FastAPI): API key authentication (SHA-256 hashed keys per team), daily token quota
+     checked and reserved before the call, token-based billing, usage log; cache first, model second.
+   - Semantic cache service (FastAPI): question embeddings, nearest-neighbour search in PostgreSQL
+     with pgvector (cosine distance), configurable similarity threshold (0.90).
+   - PostgreSQL + pgvector schema (cache entries, teams, usage logs) and the Kubernetes deployment
+     of the inference service, cache and gateway (Deployments, Services, StatefulSet + PVC,
+     ConfigMap/Secret).
+   Her partner wrote the first inference-service adapter and its llama.cpp server setup
+   (Qwen2.5-1.5B Q4, ~46 tokens/s locally).
+   Stack: Python, FastAPI, PostgreSQL, pgvector, Docker, Kubernetes (minikube), llama.cpp.
+   GitHub: https://github.com/ZinebMEFTAH/TokenWise (public)
+
+---
+
+21. ELECTRICITY CONSUMPTION — Time series & billing anomalies [IN PROGRESS, binôme, R]
+   M1 Time Series project. Monthly electricity billing records of mobile-network access sites.
+   STATUS: data audit, descriptive analysis, billing-anomaly screening and monthly series
+   preparation are DONE; one-month-ahead forecasting per site (SARIMA family) and model evaluation
+   are NEXT — not done yet.
+   Done: missing values and duplicates, duplicate billing periods, date validity, overlapping
+   billing periods, billing-duration analysis, unusually short/long periods and gaps, with
+   individual suspicious sites investigated by hand; reproducible R Markdown report.
+   Stack: R, R Markdown, knitr. Repo is PRIVATE (the billing data is commercially sensitive):
+   https://github.com/ZinebMEFTAH/electricity-consumption-time-series-forecasting
+
+---
+
+22. INDUSTRIAL DEFECT DETECTION — Computer vision under label scarcity [JUST STARTED, binôme]
+   STATUS: repository structure, configs, data scripts and project plan only — NO model trained,
+   NO result yet. Mention only as "en cours de démarrage", never with a metric.
+   Plan: on MVTec AD, compare classical image processing, supervised detection (YOLO) and
+   unsupervised anomaly detection (PatchCore / PaDiM), and measure how each degrades as labelled
+   defect examples become scarce; tune the accept/reject threshold on the COST of each error type.
+   GitHub: https://github.com/ZinebMEFTAH/industrial-defect-detection-anomaly-analysis (public)
+
+---
+
+23. DATA ANALYSIS, EXPLORATION & MODEL TRAINING — R Shiny app [JUST STARTED, team]
+   With a classmate (GitHub: achrafaouam). Interactive Shiny app to explore a tabular dataset and train supervised
+   classifiers. STATUS: modular Shiny structure (modules, helpers, renv, testthat) set up; features
+   not built yet. Not worth citing to an employer yet.
+   GitHub: https://github.com/ZinebMEFTAH/DataAnalysis-Exploration-ModelTraining (public)
+
+=======================================================================
 === PROJECT MATCHING GUIDE — EMAIL WRITING ===
 =======================================================================
 Use this to select the most credible and relevant project for each company's domain.
@@ -733,6 +853,10 @@ RAG / DOCUMENT INTELLIGENCE / ENTERPRISE KNOWLEDGE / LLM APPLICATIONS
   re-architected into a multi-agent system (Copilot Studio workflows + subagents) once the
   linear pipeline's token cost became the ceiling — lead with THAT arc for companies that
   care about cost-per-query, scaling agents, or enterprise deployment constraints.
+→ Speculative Decoding Lab (#19): LLM INFERENCE itself — draft/verify, KV cache, exactness
+  proven by tests, measured benchmark. Lead with it for LLM serving, inference optimisation,
+  model-internals or research-engineering roles. State the measured slowdown honestly.
+→ TokenWise (#20): semantic cache in front of an LLM to cut cost per query (pgvector).
 
 CONTENT / MEDIA / MARKETING AUTOMATION / CREATOR TOOLS / NO-CODE & WORKFLOW PLATFORMS
 → Content Engine (#3): n8n on AWS EC2, email-driven control, multi-platform publishing
@@ -752,6 +876,7 @@ HEALTHCARE / MEDICAL IMAGING / CLINICAL AI / BIOTECH
 
 NLP / SEMANTIC SEARCH / EMBEDDINGS / RECOMMENDATION / TEXT ANALYTICS
 → NLP Clustering (#6): BoW vs Sentence Transformers comparison, K-Means, PCA, Purity Score.
+→ TokenWise (#20): embedding similarity search with pgvector to recognise a reworded question.
 → Search Engine (#13): TF-IDF + BM25 with tunable parameters, Porter stemmer, inverted index.
 
 REINFORCEMENT LEARNING / GAME AI / SIMULATION / CONTROL SYSTEMS
@@ -761,10 +886,16 @@ REINFORCEMENT LEARNING / GAME AI / SIMULATION / CONTROL SYSTEMS
 MLOPS / PLATFORM ENGINEERING / INFRASTRUCTURE / DEVOPS / OBSERVABILITY
 → AMS (#11): distributed multi-server monitoring, 9-job crontab, SCP pipeline, alerting.
 → LeRobot (#4): training pipeline, experiment tracking, checkpoint management, HF deployment.
+→ TokenWise (#20): FastAPI microservices on Kubernetes, PostgreSQL StatefulSet + PVC,
+  ConfigMap/Secret, LLM served with llama.cpp. Her first real Kubernetes deployment.
+→ Speculative Decoding Lab (#19): reproducible benchmarking discipline (warm-up, medians,
+  versions recorded) — relevant for ML platform / inference-serving teams.
 
 BACKEND / API / DISTRIBUTED SYSTEMS / PYTHON ENGINEERING
 → AMS (#11): multi-server distributed architecture, Flask, Linux, Python (psutil, pygal).
 → StationF Agent (#1): production Python system, SMTP/IMAP, Playwright, async-safe design.
+→ TokenWise (#20): API gateway — hashed per-team API keys, daily token quotas, usage billing,
+  cache-then-model orchestration across services.
 
 COMPILERS / PROGRAMMING LANGUAGES / SYSTEMS PROGRAMMING / LOW-LEVEL
 → MonCompilateur (#10): full Pascal→x86-64 one-pass compiler, x87 FPU, type system, Flex/Bison.
@@ -772,6 +903,8 @@ COMPILERS / PROGRAMMING LANGUAGES / SYSTEMS PROGRAMMING / LOW-LEVEL
 CYBERSECURITY / ANOMALY DETECTION / SIEM / THREAT DETECTION
 → AMS (#11): threshold-based crisis detection, automated alerting, audit logging.
 → MonCompilateur (#10): demonstrates systems-level understanding (assembly, memory, types).
+→ Electricity consumption (#21): billing-anomaly screening on real utility data (overlaps,
+  duplicates, abnormal billing durations, gaps), suspicious sites investigated one by one.
 
 GRAPH / GEOSPATIAL / ROUTING / NETWORK ANALYSIS
 → Road Network (#12): Dijkstra, BFS/DFS, connectivity on real Avignon OSM city-scale data.
@@ -779,6 +912,8 @@ GRAPH / GEOSPATIAL / ROUTING / NETWORK ANALYSIS
 DATA ENGINEERING / ETL / PIPELINES / BATCH PROCESSING
 → AMS (#11): distributed data collection, transformation, storage, visualization pipeline.
 → GE HealthCare RAG (#2): document ingestion, preprocessing, chunking, embedding pipeline.
+→ Electricity consumption (#21): data audit and monthly time-series preparation in R before
+  forecasting (energy / utilities / telecom postings; forecasting itself not done yet).
 
 FINTECH / ACCOUNTING / ERP / BUSINESS SOFTWARE
 → SuperMarket (#18): full inventory, sales, loyalty, audit trail, role-based access.

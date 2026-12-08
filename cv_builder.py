@@ -14,11 +14,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import unicodedata
 import subprocess
 import sys
+import time
+import uuid
 from pathlib import Path
 
 DOCUMENTS_DIR = Path(__file__).parent / "documents"
@@ -454,6 +457,26 @@ def escape_header_field(txt: str) -> str:
     return _NU.sub(r"\\\1", txt or "")
 
 
+# SON TITRE EST AU FÉMININ (2026-11-10). Un en-tête tiré d'une annonce (« Développeur (H/F) ») ou
+# écrit par le modèle (« INGÉNIEUR IA RAG ET AGENTS ») arrivait au masculin sur le CV d'une femme.
+# Une forme inclusive déjà écrite (« Développeur·se », « Ingénieur/e ») n'est pas touchée.
+_FEMININ = [(r"ing[ée]nieur", "e"), (r"d[ée]veloppeur", "→se"), (r"consultant", "e"),
+            (r"charg[ée]", "e"), (r"analyste", ""), (r"architecte", "")]
+
+
+def au_feminin(titre: str) -> str:
+    def un(m: re.Match) -> str:
+        mot, fin = m.group(0), next(f for p, f in _FEMININ if re.fullmatch(p, m.group(0), re.I))
+        if not fin:
+            return mot
+        if fin == "→se":                      # développeur -> développeuse
+            base, ajout = mot[:-1], "se"
+            return base + (ajout.upper() if mot.isupper() else ajout)
+        return mot + (fin.upper() if mot.isupper() else fin)
+    motif = r"(?<![\w])(?:" + "|".join(p for p, _ in _FEMININ) + r")(?![\wéÉ·/(.\-])"
+    return re.sub(motif, un, titre or "", flags=re.I)
+
+
 def clean_headline(h: str) -> str:
     """Un en-tête sûr à injecter tel quel dans le LaTeX."""
     h = _HEAD_SEP.sub(r" {\\color{gold}$\\cdot$} ", (h or "").strip())
@@ -564,9 +587,14 @@ def apply_bullets(tex: str, proposals: dict, vocab: set[str] | None = None) -> t
         if bad:
             journal.append(f"{gid} : outils absents de son dossier — {', '.join(bad[:4])}")
             continue
-        connus = _numbers(" ".join(avant)) | _numbers(" ".join(
-            (DOCUMENTS_DIR.parent / "about_me.txt").read_text(encoding="utf-8")
-            if (DOCUMENTS_DIR.parent / "about_me.txt").exists() else ""))
+        # ⚠ L'ORIGINAL SE LIT AUSSI SANS LaTeX (2026-11-02). Brut, « 3\,380 » donne « 3 » et
+        #   « 380 » ; la proposition, elle, est comparée une fois nettoyée, donc « 3380 ». Toute
+        #   réécriture de la puce de l'agent qui REPRENAIT ses chiffres tels quels était refusée
+        #   pour « chiffres inventés ». Même piège que _attested_numbers dans letter_lint.
+        connus = (_numbers(" ".join(avant)) | _numbers(" ".join(strip_latex(x) for x in avant))
+                  | _numbers(" ".join(
+                      (DOCUMENTS_DIR.parent / "about_me.txt").read_text(encoding="utf-8")
+                      if (DOCUMENTS_DIR.parent / "about_me.txt").exists() else "")))
         inventes = sorted(_numbers(" ".join(plats)) - connus)
         if inventes:
             journal.append(f"{gid} : chiffres inventés — {', '.join(inventes[:4])}")
@@ -601,7 +629,7 @@ _MAX_SKILLS_AJOUTEES = 4
 #   « Ci/Cd ». Sur un CV ça fait négligé, et c'est exactement le genre de détail qu'un lecteur
 #   technique remarque avant tout le reste. Les formes non évidentes sont donc écrites.
 _AFFICHAGE = {
-    "fastapi": "FastAPI", "postgresql": "PostgreSQL", "postgres": "PostgreSQL",
+    "fastapi": "FastAPI", "postgresql": "PostgreSQL", "postgres": "PostgreSQL", "jax": "JAX",
     "mysql": "MySQL", "mongodb": "MongoDB", "nosql": "NoSQL", "sql": "SQL",
     "ci/cd": "CI/CD", "node.js": "Node.js", "nodejs": "Node.js", "next.js": "Next.js",
     "nextjs": "Next.js", "scikit-learn": "Scikit-learn", "tensorflow": "TensorFlow",
@@ -638,7 +666,7 @@ def _affichage(t: str) -> str:
     return _AFFICHAGE.get(t, t.title())
 
 
-def offer_skills_to_add(tex: str, offer_text: str) -> list[str]:
+def offer_skills_to_add(tex: str, offer_text: str, company: str = "") -> list[str]:
     """Les technologies que l'annonce nomme, absentes du CV, et qu'on peut légitimement ajouter."""
     if not offer_text:
         return []
@@ -673,6 +701,7 @@ def offer_skills_to_add(tex: str, offer_text: str) -> list[str]:
     #   famille big-data ouverte, donc Spark crédible, sans qu'aucun module ne le justifie.
     siennes |= {f for f, modules in _CURRICULUM_FAMILLES.items() if modules & _CURRICULUM}
     refuses = _jamais_revendique()
+    employeur = set(re.findall(r"[a-z0-9+#./-]+", (company or "").lower()))
     out = []
     # La forme CANONIQUE gagne : entre « Spark » et « PySpark », l'ordre alphabétique retenait
     # PySpark, qui est le nom de la liaison Python, pas celui de l'outil qu'un recruteur cherche.
@@ -690,6 +719,11 @@ def offer_skills_to_add(tex: str, offer_text: str) -> list[str]:
         if t in deja or _canon(t) in {_canon(d) for d in deja if d in _TECH_LEXICON}:
             continue
         if t in refuses:
+            continue
+        # ⚠ LE NOM DE L'EMPLOYEUR N'EST PAS UNE COMPÉTENCE (2026-11-16). « Mistral » est aussi une
+        #   famille de modèles, donc une annonce de Mistral AI le faisait entrer dans « Also » —
+        #   le CV envoyé à Mistral listait « Mistral » comme un outil qu'elle maîtrise.
+        if t in employeur:
             continue
         famille = next((f for f, membres in _FAMILLES.items() if t in membres), None)
         # SON DOMAINE SUFFIT (sa décision du 2026-10-16) : « in jobs similar staff put them on the
@@ -714,7 +748,10 @@ def add_offer_skills(tex: str, termes: list[str], lang: str = "fr") -> str:
     m = _SKILLS_RE.search(tex)
     if not m or not termes:
         return tex
-    jolis = ", ".join(r"\textbf{%s}" % _affichage(t) for t in termes)
+    # ⚠ « C# » TUAIT LA COMPILATION (2026-11-02) : un « # » nu arrête tectonic, et l'ancienne
+    #   page recopiait alors en silence le CV de la construction précédente — Artelia a reçu
+    #   celui de Studi. Même neutralisation que l'en-tête.
+    jolis = ", ".join(r"\textbf{%s}" % escape_header_field(_affichage(t)) for t in termes)
     # ⚠ AJOUTÉ EN FIN DE LIGNE EXISTANTE, PAS SUR UNE LIGNE NOUVELLE. Une ligne de plus dans le
     # bloc Compétences a coûté un PROJET entier au premier essai : la page est fixe, et
     # l'auto-fit paie toujours avec un bloc. Collé au bout de la dernière ligne, l'ajout ne
@@ -872,9 +909,16 @@ CONTRACT_MENU_EN = r"$\cdot$ Permanent, fixed-term or apprenticeship"
 # Même mécanique que RHYTHM_FR : ajouté au sous-titre FINAL, donc ni un préréglage de focus ni
 # une surcharge par employeur ne peut le laisser tomber en silence. Le reste de la formation
 # (Avignon, ENSIA, le bac) garde sa place en bas : c'est de la comparaison, pas du filtre.
-PROGRAMME_FR = r"\textbf{M1-M2 MLSD}, Université Paris Cité $\cdot$ \textbf{alternance 24 mois}"
-PROGRAMME_EN = r"\textbf{M.Sc. MLSD}, Université Paris Cité $\cdot$ \textbf{24-month apprenticeship}"
+PROGRAMME_FR = r"\textbf{M1-M2 MLSD}, Université Paris Cité $\cdot$ \textbf{alternance 24 mois recherchée}"
+PROGRAMME_EN = r"\textbf{M.Sc. MLSD}, Université Paris Cité $\cdot$ \textbf{seeking a 24-month apprenticeship}"
 
+# UN CV DE STAGE NE PARLE PAS D'ALTERNANCE (2026-11-06). Depuis qu'elle postule aussi à des stages,
+# l'en-tête annonçait « alternance 24 mois · 3j université / 2j entreprise » sur une candidature
+# de stage à temps plein — le premier fait que lit le recruteur, et il est hors sujet.
+PROGRAMME_STAGE_FR = (r"\textbf{M1-M2 MLSD}, Université Paris Cité $\cdot$ "
+                      r"\textbf{stage de 4 à 6 mois dès le 15 avril}")
+PROGRAMME_STAGE_EN = (r"\textbf{M.Sc. MLSD}, Université Paris Cité $\cdot$ "
+                      r"\textbf{4-6 month internship from 15 April}")
 RHYTHM_FR = r"3j université / 2j entreprise, puis temps plein en entreprise dès avril"
 RHYTHM_EN = r"3 days university / 2 days on site, then full-time on site from April"
 
@@ -932,6 +976,7 @@ def build(
     contract: str = "alternance",
     offer_text: str | None = None,
     plan: dict | None = None,
+    out: Path | str | None = None,
 ) -> Path:
     """
     Compile an adapted CV PDF.
@@ -970,6 +1015,8 @@ def build(
         headline = clean_headline(plan["headline"])
     if not subtitle and (plan or {}).get("subtitle"):
         subtitle = plan["subtitle"]
+    if headline and lang == "fr":
+        headline = au_feminin(headline)
     if headline:
         profile["headline"] = escape_header_field(headline)
     if subtitle:
@@ -977,15 +1024,17 @@ def build(
 
     # The rhythm goes on every CV — see RHYTHM_FR above. Checked by content rather than by
     # equality so an explicit --subtitle that already spells it out is not made to say it twice.
-    if "3j" not in profile["subtitle"] and "3 days" not in profile["subtitle"]:
+    stage = (contract or "").lower() == "stage"
+    if not stage and "3j" not in profile["subtitle"] and "3 days" not in profile["subtitle"]:
         profile["subtitle"] += (r" {\color{mutedText}$\cdot$} "
                                 + (RHYTHM_FR if lang == "fr" else RHYTHM_EN))
     # Le diplôme préparé et la durée — voir PROGRAMME_FR. Posés sur leur PROPRE ligne du
     # sous-titre : agglutinés au rythme, la ligne passait à trois faits et devenait illisible
     # au balayage, ce qui annule l'intérêt de les remonter.
     if "MLSD" not in profile["subtitle"]:
-        profile["subtitle"] = ((PROGRAMME_FR if lang == "fr" else PROGRAMME_EN)
-                               + r"\\" + profile["subtitle"])
+        programme = ((PROGRAMME_STAGE_FR if lang == "fr" else PROGRAMME_STAGE_EN) if stage
+                     else (PROGRAMME_FR if lang == "fr" else PROGRAMME_EN))
+        profile["subtitle"] = programme + r"\\" + profile["subtitle"]
 
     base_tex = DOCUMENTS_DIR / f"CV_Zineb_Meftah_{'FR' if lang == 'fr' else 'EN'}.tex"
     if not base_tex.exists():
@@ -1036,6 +1085,13 @@ def build(
             print("[cv_builder] WARNING: contract menu not found in the base .tex — "
                   "the header may still offer all three contract types.", file=sys.stderr)
 
+    # Le corps du CV aussi : la ligne « Alternance sur 24 mois » de la Formation, et la date.
+    if stage:
+        tex = re.sub(r"^[ \t]*\\cvItem\{\\textbf\{(?:Alternance (?:recherchée )?sur 24 mois|(?:Seeking a )?24-month apprenticeship)\}.*\n", "", tex,
+                     count=1, flags=re.M)
+        tex = tex.replace("Disponible immédiatement", "Disponible dès le 15 avril 2027")
+        tex = tex.replace("Available immediately", "Available from 15 April 2027")
+
     if subs < 2:
         print(
             f"[cv_builder] WARNING: only {subs}/2 header substitutions matched — "
@@ -1044,7 +1100,20 @@ def build(
         )
 
     # 5. Write to a temp .tex file in the documents dir (tectonic needs local paths)
-    tmp_tex = DOCUMENTS_DIR / f"_cv_tmp_{lang}.tex"
+    # ⚠ UN NOM PAR CONSTRUCTION (2026-11-02). Le nom fixe `_cv_tmp_fr.tex` était partagé par
+    #   toutes les constructions : quand elle lançait plusieurs packs à la suite, les compilations
+    #   simultanées réécrivaient le .tex les unes des autres. Mesuré ce jour-là : 27 packs sur 29
+    #   partageaient le CV d'une AUTRE offre, dont 10 un même CV de deux pages.
+    job = f"_cv_tmp_{lang}_{os.getpid()}_{uuid.uuid4().hex[:6]}"
+    tmp_tex = DOCUMENTS_DIR / f"{job}.tex"
+    # Une construction qui échoue laisse ses fichiers ; ceux de plus d'une heure ne peuvent
+    # appartenir à aucune construction en cours (une construction dure moins de deux minutes).
+    for vieux in DOCUMENTS_DIR.glob("_cv_tmp_*"):
+        try:
+            if vieux.stat().st_mtime < time.time() - 3600:
+                vieux.unlink()
+        except OSError:
+            pass
 
     # 6. Compile with tectonic, retrying at tighter spacing until the content FITS on the page.
     if not shutil.which("tectonic"):
@@ -1054,7 +1123,7 @@ def build(
             "  Linux:  cargo install tectonic   (or use the installer at tectonic-typesetting.github.io)"
         )
 
-    compiled = DOCUMENTS_DIR / f"_cv_tmp_{lang}.pdf"
+    compiled = DOCUMENTS_DIR / f"{job}.pdf"
 
     def _compile(source: str, fit: float):
         """Compile `source` at spacing `fit`; return (overflow_pt_or_None, tectonic_result)."""
@@ -1106,7 +1175,7 @@ def build(
     # Les compétences que l'annonce demande et qu'on n'est pas sûr qu'elle ait — sa décision du
     # 2026-10-06. Posées AVANT l'ordre des lignes, pour qu'elles participent au classement.
     if offer_text:
-        ajouts = offer_skills_to_add(tex, offer_text)
+        ajouts = offer_skills_to_add(tex, offer_text, company or "")
         if ajouts:
             tex = add_offer_skills(tex, ajouts, lang)
             print(f"[cv_builder] ⚠ {len(ajouts)} compétence(s) AJOUTÉE(S) depuis l'annonce, non "
@@ -1199,8 +1268,11 @@ def build(
 
     tmp_tex.unlink(missing_ok=True)
 
-    # Rename to final path
-    final = DOCUMENTS_DIR / f"CV_Zineb_Meftah_{'FR' if lang == 'fr' else 'EN'}_custom.pdf"
+    # Rename to final path. `out` donne à chaque appelant SON fichier : relire le
+    # `_custom.pdf` commun après coup, c'est relire celui de la construction suivante.
+    final = (Path(out) if out else
+             DOCUMENTS_DIR / f"CV_Zineb_Meftah_{'FR' if lang == 'fr' else 'EN'}_custom.pdf")
+    final.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(compiled), str(final))
 
     print(f"[cv_builder] compiled → {final}")
@@ -1251,16 +1323,19 @@ def main(argv=None) -> int:
                              "skill rows that match what THIS employer asked for")
     parser.add_argument("--offer-text", default="", metavar="TEXT",
                         help="the posting's text inline, instead of --offer")
-    parser.add_argument("--contract", default="alternance", choices=["alternance", "any"],
+    parser.add_argument("--contract", default="alternance", choices=["alternance", "any", "stage"],
                         help="alternance (default) drops the 'CDI, CDD ou alternance' menu from "
                              "the header; 'any' keeps it for a CDI/CDD application")
+    parser.add_argument("--out", default="", metavar="PATH",
+                        help="write the PDF here instead of the shared documents/…_custom.pdf "
+                             "(required when several builds may run at once)")
     args = parser.parse_args(argv)
 
     try:
         path = build(lang=args.lang, focus=args.focus, role=args.role, company=args.company,
                      headline=args.headline or None, subtitle=args.subtitle or None,
                      contract=args.contract, offer_text=_offer_text(args),
-                     plan=_plan(args))
+                     plan=_plan(args), out=args.out or None)
         print(f"✅  {path}")
         return 0
     except Exception as e:

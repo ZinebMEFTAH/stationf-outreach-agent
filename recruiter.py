@@ -43,6 +43,15 @@ FAIBLE = {"api_risky", "catch_all"}
 PUBLIEE = {"publiée dans l'annonce", "publiée sur son site"}
 # Ce qui dit « cette adresse n'existe pas » : jamais cochée d'office.
 MORTE = {"api_invalid", "unverifiable"}
+# Une adresse construite sur le format qu'une adresse PUBLIÉE de l'entreprise a révélé, pour une
+# personne nommée par le registre (voir _sans_hunter). Pas une preuve que la boîte existe :
+# smtp_send la contrôle à l'envoi.
+FORMAT_APPRIS = "format appris"
+# Domaine qui accepte toutes les adresses (catch-all) + format publié à ≥ 90 % : rien ne peut y être
+# mieux prouvé, et une adresse fausse n'y rebondit pas (voir offer_people). Même chaîne qu'offer_people.
+FORMAT_ATTESTE = "format attesté (le domaine accepte tout)"
+# Une adresse qui LUI a déjà écrit (lu dans les en-têtes de ses boîtes) : elle existe.
+DEJA_ECRIT = "t'a déjà écrit"
 
 
 @dataclass
@@ -57,10 +66,13 @@ class Piste:
     notes: list[str] = field(default_factory=list)
     fonction: int = 0
     confidence: int | None = None
+    profile: str = ""                 # son profil LinkedIn, quand l'offre le donne
+    auto: bool = True                 # False : montrée, jamais cochée d'office (elle tranche)
 
     @property
     def confirmed(self) -> bool:
-        return self.verification in FORT or self.verification in PUBLIEE
+        return self.verification in FORT or self.verification in PUBLIEE \
+            or self.verification == DEJA_ECRIT
 
     @property
     def sendable(self) -> bool:
@@ -81,10 +93,17 @@ class Piste:
           file chaque piste non bloquée, y compris une adresse personnelle chez Qare que Hunter
           avait déclarée invalide — refusée à 7h, et une place du jour perdue avec elle.
         """
-        if self.blocked or self.verification in MORTE:
+        if self.blocked or self.verification in MORTE or not self.auto:
             return False
         if self.sendable:
             return True
+        # Une personne que l'OFFRE nomme (ou qu'elle a choisie) sur un domaine qui accepte tout,
+        # au format publié à ≥ 90 % : la meilleure preuve possible, cochée d'office.
+        if self.verification == FORMAT_ATTESTE and self.fonction >= 80:
+            return True
+        # ⚠ Une adresse bâtie sur un format appris n'est JAMAIS cochée d'office : le registre donne
+        #   le nom LÉGAL (« Isabelle Pidoux » pour la dirigeante de datacraft, qui signe Hilali),
+        #   et le format appliqué à ce nom-là rebondirait. Elle la voit, avec sa preuve, et tranche.
         # Une personne de l'annuaire non encore vérifiée : cochée si Hunter y croit ET si sa
         # fonction a un rapport avec le poste. Un « Software Engineer » au hasard ne l'est pas.
         return (self.confidence or 0) >= 85 and self.fonction >= 60
@@ -129,7 +148,7 @@ def score_fonction(position: str, department: str = "") -> int:
     return 5          # une personne sans fonction connue vaut mieux qu'une boîte générique
 
 
-def _domaine_corrobore(company: str, posting: str) -> tuple[str, str]:
+def _domaine_corrobore(company: str, posting: str, job_url: str = "") -> tuple[str, str]:
     """(domaine, raison). Domaine vide = on n'écrira pas, et la raison le dit.
 
     ⚠ PLUSIEURS CANDIDATS, PAS UN SEUL (2026-10-16, sa remarque : « he is not finding in many of
@@ -160,7 +179,7 @@ def _domaine_corrobore(company: str, posting: str) -> tuple[str, str]:
         nonlocal meilleur
         try:
             cands = company_resolver.candidates_for(nom, posting, web=(etape == "web"),
-                                                    cheap=(etape == "rapide"))
+                                                    cheap=(etape == "rapide"), job_url=job_url)
         except Exception:
             cands = []
         cands = [(d, s) for d, s in cands if d not in essayes]
@@ -178,6 +197,11 @@ def _domaine_corrobore(company: str, posting: str) -> tuple[str, str]:
         cands.sort(key=lambda ds: not company_resolver.name_matches(ds[0], nom))
         for dom, src in cands[:n]:
             classe, raison = _evalue(nom, posting, dom, src)
+            # Un domaine CONSTRUIT depuis le nom n'est qu'une supposition : il ne passe que si sa
+            # page corrobore l'annonce ET porte le nom (classe 4), jamais au bénéfice du doute.
+            if src == company_resolver.CONSTRUIT and classe < 4:
+                refus.append(f"{dom} (construit depuis le nom, non corroboré)")
+                continue
             if classe == 0:
                 refus.append(raison)
             elif classe > meilleur[0]:
@@ -188,6 +212,11 @@ def _domaine_corrobore(company: str, posting: str) -> tuple[str, str]:
     # LES SOURCES RAPIDES D'ABORD (annonce, nom, Clearbit), la recherche web ensuite et
     # seulement si elles n'ont rien donné de sûr : ~25 s par entreprise sinon, à chaque clic.
     essaie(company, "rapide", 4)
+    # ⛔ ESSAYÉ ET RETIRÉ (2026-11-05) : tenter le nom écrit en domaine dès que les sources rapides
+    #   n'ont rien de corroboré. Il trouvait woodoo.com pour SAS WOODOO, mais remplaçait en même
+    #   temps le site que WTTJ donne pour Via Sana par viasana.eu — un domaine À VENDRE, dont la
+    #   page porte le nom puisqu'elle l'affiche — et donnait freework.com (page vide) à Free-Work,
+    #   immersia.eu (une société espagnole) à Immersia. Un juste pour trois faux : ne pas rétablir.
     if meilleur[0] < 3:
         essaie(company, "web", 4)
     # ⚠ LE BOARD AFFICHE PARFOIS LA RAISON SOCIALE, L'ANNONCE NOMME LA MARQUE (2026-10-16) :
@@ -258,13 +287,38 @@ def _evalue(company: str, posting: str, dom: str, src: str) -> tuple[int, str]:
                 break
     if ok and nomme:
         return 4, f"{dom} corroboré par l'annonce ({part:.0%} de vocabulaire commun ; {src})"
-    if exact and part >= 0.01 and len(communs) >= 2:
+    # ⚠ « PORTER EXACTEMENT LE NOM » NE PROUVE RIEN POUR UN NOM COURT (2026-11-04). etai.org est
+    #   ETA International, un organisme de certification américain, et passait pour l'éditeur
+    #   E.T.A.I. : 1,2 % de mots communs (« data », « digital », « solutions »), soit le seuil
+    #   fait pour Shiseido. Mesuré : Shiseido et STATION F ont un nom de 8 lettres ; MBDA (4)
+    #   cite la France 22 fois ; etai.org n'a ni l'un ni l'autre.
+    if exact and part >= 0.01 and len(communs) >= 2 and (_nom_distinctif(company)
+                                                          or _lien_france(page)):
         return 3, (f"{dom} porte exactement le nom de l'entreprise (sa page d'accueil parle peu "
                    f"du poste : {part:.1%} de vocabulaire commun ; {src})")
     if ok and part >= _FORT_RECOUVREMENT:
         return 2, (f"{dom} corroboré par l'annonce ({part:.0%} de vocabulaire commun ; {src}) — "
                    f"le domaine ne porte pas le nom : filiale ou marque ?")
     return 0, f"{dom} ({part:.1%}{'' if nomme else ', ne porte pas le nom'})"
+
+
+def _nom_distinctif(company: str) -> bool:
+    """Six lettres ou plus : « Shiseido » n'a pas d'homonyme au hasard, « ETAI » en a partout."""
+    import company_resolver as cr
+    return any(len(cr._norm(cr._clean_name(v)).replace(" ", "")) >= 6 for v in cr.variants(company))
+
+
+_MOTS_FR = {"le", "la", "les", "des", "du", "et", "pour", "vous", "nous", "une", "dans", "avec",
+            "sur", "est", "sont", "notre", "nos", "votre", "vos", "aux", "par", "qui", "que"}
+
+
+def _lien_france(page: str) -> bool:
+    """La page est en français, ou cite la France / Paris."""
+    mots = re.findall(r"[a-zà-ÿ']+", (page or "").lower())
+    if mots and sum(m in _MOTS_FR for m in mots) / len(mots) >= 0.01:
+        return True
+    return bool(re.search(r"\b(?:france|paris|français|française|île-de-france|ile-de-france)\b",
+                          (page or "").lower()))
 
 
 def _verifie(address: str) -> str:
@@ -324,7 +378,14 @@ _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,10}", re.I)
 _LOCAUX_EXCLUS = re.compile(r"^(dpo|rgpd|gdpr|privacy|donnees|données|dataprotection|cnil|"
                             r"no-?reply|do-?not-?reply|ne-?pas-?repondre|unsubscribe|desinscription|"
                             r"webmaster|postmaster|abuse|newsletter|presse|press|media|invoice|"
-                            r"factur\w*|compta\w*|sav|support|service-?client\w*)$", re.I)
+                            r"factur\w*|compta\w*|sav|support|service-?client\w*|"
+                            # ⚠ LES GABARITS (2026-11-05) : capgemini.com montre « name@<domaine> »
+                            #   dans un exemple de formulaire, et le bouton le proposait comme
+                            #   l'adresse de l'employeur.
+                            r"name|nom|prenom|pr[ée]nom\.nom|firstname|lastname|first\.?last|"
+                            r"firstname\.lastname|e-?mail|votre[.-]?e?-?mail|your[.-]?e?-?mail|"
+                            r"votre[.-]?nom|yourname|example|exemple|test|x{3,}|john\.?doe|"
+                            r"jane\.?doe|jean\.?dupont|user(name)?|login)$", re.I)
 # Une adresse d'un autre domaine n'est retenue que si la phrase autour dit d'y CANDIDATER.
 _CONTEXTE_CANDIDATURE = re.compile(r"candidat|\bcv\b|postul|envoy|adress|lettre de motivation|"
                                    r"apply|send (us )?your|resume|recrutement|recruitment", re.I)
@@ -398,24 +459,35 @@ def _hunter_par_nom(company: str, dom: str, compte: dict | None, posting: str,
     ici = (compte or {}).get("total") or 0
     if dom and ici >= 5:
         return "", []
-    par_nom = email_verify.hunter_count_company(company)
+    # Le compte est gratuit : on le demande pour chaque forme du nom et on garde la meilleure.
+    # « V02 GROUP » (un zéro) et « E.T.A.I. » (pointé) ne rendaient rien ; « VO2 Group » et
+    # « ETAI » rendent 188 et 26 personnes (2026-11-04).
+    par_nom, nom_hunter = None, company
+    for v in cr.variants(company)[:4]:
+        c = email_verify.hunter_count_company(v)
+        if c and c.get("total") and (not par_nom or c["total"] > par_nom["total"]):
+            par_nom, nom_hunter = c, v
+    company_hunter = nom_hunter
     if not par_nom or par_nom["total"] <= max(ici * 3, 0) or par_nom["total"] == 0:
         return "", []
     d = par_nom.get("department") or {}
     services = ",".join(x for x in ("hr", "it") if d.get(x)) if par_nom["total"] > 10 else ""
-    hdom, org, gens = email_verify.hunter_people_company(company, 10, services)
+    hdom, org, gens = email_verify.hunter_people_company(company_hunter, 10, services)
     if services and not any((g.get("type") or "") != "generic" for g in gens):
-        hdom2, org2, gens2 = email_verify.hunter_people_company(company, 10)
+        hdom2, org2, gens2 = email_verify.hunter_people_company(company_hunter, 10)
         hdom, org, gens = (hdom2 or hdom), (org2 or org), gens2
     if not hdom or hdom == dom:
         return "", []
-    meme_nom = cr._norm(org) == cr._norm(company) if org else False
+    meme_nom = cr._norm(org) in (cr._norm(company), cr._norm(company_hunter)) if org else False
     preuve = ""
     if posting:
         # La même évaluation que pour le site : un nom court (« Buddy ») a des homonymes
         # partout, et c'est l'annonce qui départage.
         classe, raison = _evalue(company, posting, hdom, "Hunter, depuis le nom de l'entreprise")
-        if classe >= 2 or (classe == 1 and meme_nom):
+        # Trouvé sous une forme TRANSFORMÉE du nom (« ETAI » pour « E.T.A.I. ») : seule une page
+        # qui corrobore l'annonce compte. C'est ainsi qu'etai.org, un homonyme, était arrivé.
+        transforme = cr._norm(company_hunter) != cr._norm(company)
+        if classe in (4, 2) or (not transforme and (classe == 3 or (classe == 1 and meme_nom))):
             preuve = raison
     elif cr.name_matches(hdom, company) and meme_nom:
         preuve = (f"NON corroboré faute de texte d'annonce : le domaine porte le nom et Hunter "
@@ -429,8 +501,150 @@ def _hunter_par_nom(company: str, dom: str, compte: dict | None, posting: str,
     return hdom, gens
 
 
+# ── SANS HUNTER (2026-11-05, sa demande : « hunter credits finish rapidly and the majority of
+# offers it says i could not find the emails ») ───────────────────────────────────────────────
+# Mesuré ce jour-là, Hunter épuisé : 5 offres sur 14 trouvaient une adresse, et deux étaient
+# fausses (un gabarit « name@ », une boîte d'un site d'emploi). Ce qui marchait À LA MAIN pour son
+# démarchage — AZmed, Axionable, Matcha — devient une étape du bouton, pour les petites
+# structures où le dirigeant décide de l'alternance :
+#   1. LE REGISTRE PUBLIC (recherche-entreprises.api.gouv.fr, gratuit, sans compte) nomme les
+#      dirigeants. Moins de 250 salariés seulement : dans un grand groupe, ce sont des
+#      administrateurs, pas des destinataires.
+#   2. LE FORMAT des adresses, appris d'une adresse PERSONNELLE que l'entreprise publie (site,
+#      annonce, web) et qui correspond à une personne connue. Rien n'est deviné sans cette preuve.
+#   3. LA SONDE SMTP, gratuite, quand le réseau la permet (wifi de la maison ; ni le partage de
+#      connexion ni la VM) : elle CONFIRME l'adresse, ou essaie les formes courantes une à une.
+#   Sans format ni sonde, le dirigeant n'est pas inventé à une adresse : il est nommé sur la
+#   boîte publiée (« à l'attention de »), comme pour AdvanThink.
+_PETITES = {None, "", "NN", "00", "01", "02", "03", "11", "12", "21", "22", "31"}
+_DIRIGEANT = re.compile(r"pr[ée]sident|directeur g[ée]n[ée]ral|directrice g[ée]n[ée]rale|g[ée]rant|"
+                        r"\bdg\b|ceo|fondat", re.I)
+
+
+_NOM_PRES = (r"([A-ZÀ-Ý][\w'’-]+(?:\s+[A-ZÀ-Ýa-zà-ÿ][\w'’-]+){1,2})")
+
+
+def _traces_github(dom: str) -> list[tuple[str, str]]:
+    """[(adresse, nom)] du domaine dans le code public de GitHub — gratuit, via `gh` déjà connecté.
+
+    C'est ainsi qu'Axionable (« Prénom NOM <prenom.nom@…> ») et datacraft
+    (« Prénom Nom | prenom.nom@… ») ont livré leur format, à la main, le
+    2026-11-04. ⚠ Seulement pour une PETITE structure (l'appelant le garantit) : pour une
+    grande marque, GitHub rend surtout des jeux de test aux noms inventés
+    (du genre prenom_nom_pa@… chez Carrefour), qui apprendraient un faux format.
+    """
+    import subprocess
+    try:
+        r = subprocess.run(["gh", "api", "-X", "GET", "search/code", "-f", f'q="@{dom}"',
+                            "-f", "per_page=30", "-H", "Accept: application/vnd.github.text-match+json",
+                            "--jq", ".items[].text_matches[].fragment"],
+                           capture_output=True, text=True, timeout=30)
+    except Exception:
+        return []
+    if r.returncode != 0:
+        return []
+    out: list[tuple[str, str]] = []
+    adresse_re = r"([\w.+-]+@" + re.escape(dom) + r")\b"
+    for m in re.finditer(adresse_re, r.stdout, re.I):
+        a = m.group(1).lower()
+        avant = r.stdout[max(0, m.start() - 60):m.start()]
+        n = re.search(_NOM_PRES + r"[\s\"'|<(:,=]{1,6}$", avant)
+        nom = n.group(1) if n else ""
+        if not any(a == x for x, _ in out):
+            out.append((a, nom))
+    return out
+
+
+def _sans_hunter(company: str, dom: str, publiees: list[str], notes: list[str],
+                 connus_hunter: int | None = None) -> list[Piste]:
+    import company_resolver as cr
+    # ⚠ LA TAILLE SE LIT AUSSI CHEZ HUNTER, GRATUITEMENT (2026-11-05) : le registre rendait pour
+    #   Capgemini sa société mère cotée, à l'effectif minuscule, et donc AIMAN EZZAT — son PDG
+    #   mondial — comme destinataire d'une demande d'alternance. Hunter, même à court de crédits,
+    #   compte 94 801 personnes sur capgemini.com contre 35 sur acheel.com.
+    if connus_hunter and connus_hunter > 200:
+        return []
+    try:
+        import people_finder as pf
+    except Exception:
+        return []
+    try:
+        reg = pf.register(company, city_hint="")
+    except Exception:
+        reg = {}
+    nom_reg = pf._plain((reg or {}).get("name") or "").split(" (")[0].strip()
+    voulu = pf._plain(cr._clean_name(company)).strip()
+    if not reg or not voulu or not (nom_reg == voulu or nom_reg.startswith(voulu + " ")):
+        return []
+    if (reg.get("employees_band") or "") not in _PETITES:
+        notes.append(f"registre : {reg.get('name')} compte 250 salariés ou plus — ses dirigeants "
+                     f"ne sont pas des destinataires pour une alternance")
+        return []
+    gens = sorted([g for g in reg.get("people") or [] if g.get("first") and g.get("last")],
+                  key=lambda g: not _DIRIGEANT.search(g.get("title") or ""))[:2]
+    if not gens:
+        return []
+    emails = [e for e in publiees if e.endswith("@" + dom)]
+    connus = list(gens)
+    for a, nom in _traces_github(dom):
+        if a not in emails:
+            emails.append(a)
+        if nom and len(nom.split()) >= 2:
+            connus.append({"first": nom.split()[0], "last": " ".join(nom.split()[1:])})
+    try:
+        emails += [e for e in pf.web_emails(dom) if e not in emails]
+    except Exception:
+        pass
+    format_ = pf.learn_pattern(emails, connus, dom)
+    try:
+        import email_verify
+        _, moyen = email_verify.verification_possible()
+        sonde = moyen == "sonde SMTP"
+    except Exception:
+        sonde = False
+    out = []
+    for g in gens:
+        nom = f"{g['first']} {g['last']}"
+        titre = (g.get("title") or "").strip().lower()
+        if format_:
+            adresse = pf.address(g, format_, dom)
+            p = Piste(address=adresse, name=nom, title=titre, fonction=80,
+                      source=f"registre des entreprises · format {format_} appris d'une adresse publiée",
+                      verification=FORMAT_APPRIS,
+                      notes=["⚠ nom tel qu'au registre (nom légal) : vérifie sur LinkedIn qu'il "
+                             "ou elle signe bien ainsi avant de cocher"])
+            p.blocked = _bloque(adresse)
+            if sonde and not p.blocked:
+                v = _verifie(adresse)
+                p.verification = v if v in FORT or v in MORTE else FORMAT_APPRIS
+            out.append(p)
+        elif sonde:
+            # Les formes courantes, une à une, jusqu'à ce que le serveur en ACCEPTE une — et pas
+            # sur un serveur qui accepte tout (catch-all : la réponse ne prouverait rien).
+            for forme in ("prenom.nom", "prenom", "p.nom", "prenomnom"):
+                adresse = pf.address(g, forme, dom)
+                v = _verifie(adresse)
+                if v in FORT:
+                    p = Piste(address=adresse, name=nom, title=titre, fonction=80,
+                              source="registre des entreprises · confirmée par le serveur du domaine",
+                              verification=v)
+                    p.blocked = _bloque(adresse)
+                    out.append(p)
+                    break
+                if v not in MORTE:
+                    break            # catch-all ou silence : le serveur ne dit rien d'utile
+        if out:
+            break                    # un dirigeant suffit : deux, c'est déjà de l'arrosage
+    if not out:
+        qui = ", ".join(f"{g['first']} {g['last']}" for g in gens)
+        notes.append(f"registre : {qui} — aucune adresse publiée ne révèle le format, et la "
+                     f"sonde est impossible ici")
+    return out
+
+
 def find_for_offer(company: str, role: str = "", posting: str = "", job_url: str = "",
-                   use_browser: bool = True, budget: int = 3) -> dict:
+                   use_browser: bool = True, budget: int = 3,
+                   urls: list[str] | None = None, people: list[dict] | None = None) -> dict:
     """Les pistes pour écrire à cet employeur, la meilleure d'abord.
 
     `budget` plafonne les VÉRIFICATIONS dépensées (Hunter donne ~100 par mois et chaque essai en
@@ -438,8 +652,25 @@ def find_for_offer(company: str, role: str = "", posting: str = "", job_url: str
     """
     out: dict = {"company": company, "role": role, "domain": "", "why": "",
                  "candidates": [], "best": None, "notes": []}
-    dom, raison = _domaine_corrobore(company, posting)
+    dom, raison = _domaine_corrobore(company, posting, job_url)
     out["domain"], out["why"] = dom, raison
+    # LE DOMAINE DES ADRESSES N'EST PAS TOUJOURS CELUI DU SITE (2026-11-11) : le site retenu pour
+    # Orange était orange.fr, où rien ne se vérifie ; leurs adresses sont @orange.com. Le site
+    # reste celui qu'on lit pour ses pages ; les adresses se cherchent sur `dom`.
+    site = dom
+    try:
+        import offer_people as op
+    except Exception:
+        op = None
+    if op is not None:
+        try:
+            dmail, pourquoi = op.domaine_mail(company, dom)
+            if dmail and dmail != dom:
+                out["notes"].append(pourquoi or f"adresses en @{dmail}")
+                dom = dmail
+                out["domain"], out["site"] = dom, site
+        except Exception as exc:
+            out["notes"].append(f"domaine des adresses non vérifié : {type(exc).__name__}")
 
     pistes: list[Piste] = []
     depenses = 0
@@ -453,8 +684,79 @@ def find_for_offer(company: str, role: str = "", posting: str = "", job_url: str
                   generic=local in GENERIQUES or not re.search(r"[a-z]{2,}[._-][a-z]{2,}", local))
         p.blocked = _bloque(adresse)
         pistes.append(p)
-    if not dom and not pistes:
-        return out
+    # 0b — LES PERSONNES QUE L'OFFRE NOMME ELLE-MÊME (2026-11-10) : l'auteur de l'annonce sur
+    #      LinkedIn, le contact France Travail. Ce sont celles qui ont publié ou suivent CE poste, et
+    #      leur adresse est construite puis CONFIRMÉE par le serveur du domaine quand il se laisse
+    #      sonder — gratuitement, sans Hunter (voir offer_people). `people` : celles que le site a
+    #      déjà lues en lisant l'annonce (aucune requête de plus).
+    temoins = [x.address for x in pistes if x.address.endswith("@" + dom)] if dom else []
+    nommes: list[dict] = []
+    if op is not None:
+        try:
+            nommes = [g for g in (people or []) if g.get("name")] \
+                or op.people_of_offer([job_url, *(urls or [])])
+        except Exception as exc:
+            out["notes"].append(f"personnes de l'offre indisponibles : {type(exc).__name__}")
+    out["people"] = nommes
+
+    def _ajoute(g: dict, fonction: int, source: str, auto) -> None:
+        """Une personne nommée -> une piste, avec la preuve de son adresse (ou une note)."""
+        trouve = op.adresse_pour(g, dom, temoins=temoins) if dom else {}
+        out["notes"] += [f"{g['name']} : {n}" for n in trouve.get("notes") or []]
+        if not trouve.get("address"):
+            out["notes"].append(f"{source} : {g['name']} ({(g.get('title') or '')[:60]}) — adresse "
+                                f"introuvable" + ("" if dom else ", aucun domaine")
+                                + (f" · profil : {g['linkedin']}" if g.get("linkedin") else ""))
+            return
+        meme = next((x for x in pistes if x.address == trouve["address"]), None)
+        if meme:                      # déjà dans la liste (publiée par l'annonce) : une seule ligne
+            meme.name = meme.name or g["name"]
+            meme.title = meme.title or (g.get("title") or "")[:120]
+            meme.source = f"{source} · {meme.source}"
+            meme.fonction = max(meme.fonction, fonction)
+            meme.profile, meme.generic = meme.profile or g.get("linkedin", ""), False
+            return
+        p = Piste(address=trouve["address"], name=g["name"], title=(g.get("title") or "")[:120],
+                  source=f"{source} · {trouve['how']}", verification=trouve["verification"],
+                  generic=False, fonction=fonction, profile=g.get("linkedin", ""))
+        p.auto = auto(p) if callable(auto) else bool(auto)
+        p.blocked = _bloque(p.address)
+        pistes.append(p)
+
+    for g in nommes:
+        _ajoute(g, 90, g.get("source") or "personne de l'offre", True)
+    # 0c — CEUX QUI LUI ONT DÉJÀ ÉCRIT depuis ce domaine (en-têtes de ses boîtes, lecture seule).
+    #      L'adresse existe : c'est la preuve la plus directe. Cochée d'office seulement quand le
+    #      message parlait de recrutement — un autre expéditeur de l'entreprise est montré, c'est tout.
+    if op is not None and dom:
+        for g in op.inbox_pour(dom)[:3]:
+            if any(x.address == g.get("address") for x in pistes) or not g.get("address"):
+                continue
+            # « FOUTI Morgane » dans l'en-tête -> « Morgane Fouti » : la salutation prend le prénom.
+            qui = op.split_name(g.get("name") or "")
+            nom = f"{qui['first']} {qui['last'].title()}" if qui else (g.get("name") or "")
+            p = Piste(address=g["address"], name=nom, generic=False,
+                      title="t'a écrit au sujet d'un recrutement" if g.get("recrut") else "t'a écrit",
+                      source=f"t'a déjà écrit" + (f" le {g['last']}" if g.get("last") else ""),
+                      verification=DEJA_ECRIT, fonction=95 if g.get("recrut") else 30,
+                      auto=bool(g.get("recrut")))
+            p.blocked = _bloque(p.address)
+            pistes.append(p)
+    # 0d — L'ANNUAIRE DES RECRUTEURS CAMPUS (cache/recruiters_directory.json), cherché à la main
+    #      pour les groupes où elle candidate le plus. Cochée d'office seulement si le SERVEUR
+    #      confirme l'adresse : c'est aussi la preuve que la personne y travaille encore.
+    if op is not None and dom:
+        for g in op.annuaire(company)[:2]:
+            if any(x.name and x.name.lower() == g["name"].lower() for x in pistes):
+                continue
+            personne = {**op.split_name(g["name"]), "title": g.get("title", ""),
+                        "linkedin": g.get("linkedin", "")}
+            if personne.get("last"):
+                _ajoute(personne, 100, "annuaire des recruteurs campus",
+                        lambda p: p.verification in FORT)
+    # ⚠ PAS DE SORTIE ICI SANS DOMAINE (2026-11-04) : elle court-circuitait la recherche Hunter
+    #   PAR NOM, qui existe précisément pour l'entreprise dont le site est introuvable (son
+    #   compte est gratuit). « aucun domaine trouvé » s'affichait sans qu'elle ait été tentée.
 
     # 1 — QUI TRAVAILLE LÀ, demandé à Hunter. Une seule requête rend les adresses qu'il connaît
     #     AVEC prénom, nom et fonction — là où deviner `recrutement@` coûte une vérification par
@@ -468,11 +770,16 @@ def find_for_offer(company: str, role: str = "", posting: str = "", job_url: str
     #   quelqu'un, et on la FILTRE sur les services qui recrutent ou encadreraient le poste.
     gens: list[dict] = []
     compte = None
+    epargne = False
     try:
         import email_verify
         compte = email_verify.hunter_count(dom) if dom else None
         if compte is not None and compte["total"] == 0:
             out["notes"].append(f"Hunter ne connaît personne sur {dom} — aucune recherche dépensée")
+        elif dom and any(x.confirmed and not x.generic for x in pistes):
+            # Une personne est déjà confirmée : une recherche sur 50 du mois serait gâchée.
+            epargne = True
+            out["notes"].append("une personne est déjà confirmée : aucune recherche Hunter dépensée")
         elif dom:
             services = ""
             if compte and compte["total"] > 10:
@@ -486,6 +793,14 @@ def find_for_offer(company: str, role: str = "", posting: str = "", job_url: str
             if services and not any((g.get("type") or "") != "generic" for g in gens):
                 gens = email_verify.hunter_people(dom, limit=10)     # le filtre n'a rien rendu
         out["hunter_known"] = (compte or {}).get("total")
+        # ⚠ UN ANNUAIRE QUI CONNAÎT 188 PERSONNES ET N'EN REND AUCUNE A UNE RAISON (2026-11-04) :
+        #   le quota de recherches du mois (50) est épuisé. Le compte, lui, reste gratuit. Sans
+        #   cette note l'échec se lisait comme « personne à qui écrire ».
+        if dom and (compte or {}).get("total") and not gens and not epargne:
+            reprise = email_verify._hunter_acct_full().get("reset_date") or ""
+            out["notes"].append(f"Hunter connaît {compte['total']} personne(s) sur {dom} mais n'a "
+                                f"rendu aucun nom : quota de recherches du mois épuisé ou panne"
+                                + (f" (il repart le {reprise})" if reprise else ""))
         # Le domaine du site n'est pas forcément celui des adresses (gpm.fr) — et sans domaine
         # du tout, Hunter peut connaître l'entreprise par son nom (MSC). Pas quand l'annonce a
         # déjà donné son adresse : une recherche coûte 1 sur 50 par mois (Flowt : dépensée pour
@@ -532,6 +847,10 @@ def find_for_offer(company: str, role: str = "", posting: str = "", job_url: str
                   verification="non vérifiée", generic=False, fonction=note,
                   confidence=g.get("confidence"),
                   notes=["non vérifiée — elle sera contrôlée à l'envoi"])
+        # ⚠ CHEZ UN GRAND GROUPE, L'ANNUAIRE MÉLANGE LES PAYS (2026-11-13) : sur orange.com, trois
+        #   personnes non vérifiées étaient cochées d'office, dont une d'Orange Roumanie. Montrées,
+        #   jamais cochées : elle regarde leur profil d'abord.
+        p.auto = (out.get("hunter_known") or 0) <= 300
         p.blocked = _bloque(p.address)
         pistes.append(p)
 
@@ -557,7 +876,7 @@ def find_for_offer(company: str, role: str = "", posting: str = "", job_url: str
     # 3 — LES ADRESSES QUE LE SITE PUBLIE (page carrières, contact, mentions légales). Gratuit,
     #     un peu lent : seulement quand rien d'envoyable n'a été trouvé, et AVANT de deviner.
     if dom and not any(x.sendable for x in pistes):
-        for adresse in _emails_du_site(dom, company):
+        for adresse in _emails_du_site(site or dom, company):
             if any(x.address == adresse for x in pistes):
                 continue
             local = adresse.split("@")[0]
@@ -567,6 +886,14 @@ def find_for_offer(company: str, role: str = "", posting: str = "", job_url: str
             p.blocked = _bloque(adresse)
             pistes.append(p)
 
+    # 3b — SANS HUNTER : le registre public et le format appris (voir _sans_hunter), quand
+    #      l'annuaire n'a nommé personne et qu'aucune personne n'est confirmée.
+    if dom and not gens and not any(x.confirmed and not x.generic for x in pistes):
+        publiees = [x.address for x in pistes if x.verification in PUBLIEE]
+        pistes += [x for x in _sans_hunter(company, dom, publiees, out["notes"],
+                                           (compte or {}).get("total"))
+                   if not any(y.address == x.address for y in pistes)]
+
     # 4 — LES BOÎTES GÉNÉRIQUES, en dernier recours. Écrire à `contact@` vaut moins qu'écrire à
     #     quelqu'un, et chaque essai coûte une vérification.
     # ⚠ CELLES QUE HUNTER CONNAÎT PASSENT AVANT CELLES QU'ON DEVINE (2026-10-16). L'annuaire
@@ -575,9 +902,23 @@ def find_for_offer(company: str, role: str = "", posting: str = "", job_url: str
     connues = [g["address"].split("@")[0].lower() for g in gens
                if (g.get("type") or "") == "generic" and g.get("address", "").endswith("@" + dom)]
     connues.sort(key=lambda l: (l not in GENERIQUES, GENERIQUES.index(l) if l in GENERIQUES else 99))
+    # ⚠ SANS MOYEN DE VÉRIFIER, DEVINER NE SERT À RIEN (2026-11-04) : quota Hunter atteint et
+    #   port 25 fermé, chaque essai rendait `mx_only` après 12 à 48 s de délai — deux minutes
+    #   d'attente, puis « aucune adresse avec assez de preuve ». On le dit, et on ne propose que
+    #   les boîtes que Hunter connaît déjà.
+    try:
+        import email_verify
+        verif_ok, verif_pourquoi = email_verify.verification_possible()
+    except Exception:
+        verif_ok, verif_pourquoi = True, ""
+    if dom and not verif_ok and not any(x.sendable for x in pistes):
+        out["notes"].append(f"vérification impossible en ce moment ({verif_pourquoi}) : aucune "
+                            f"boîte devinée n'est proposée, faute de pouvoir prouver qu'elle existe")
     for local in ([*connues, *[l for l in GENERIQUES if l not in connues]] if dom else []):
         if depenses >= budget or any(x.sendable for x in pistes):
             break
+        if not verif_ok and local not in connues:
+            continue
         adresse = f"{local}@{dom}"
         if any(x.address == adresse for x in pistes):
             continue
@@ -586,6 +927,11 @@ def find_for_offer(company: str, role: str = "", posting: str = "", job_url: str
                           else "boîte générique du domaine (devinée)"))
         p.blocked = _bloque(adresse)
         if p.blocked:
+            pistes.append(p)
+            continue
+        if not verif_ok:
+            p.verification = "non vérifiée"
+            p.notes.append("connue de Hunter, non vérifiée — elle sera contrôlée à l'envoi")
             pistes.append(p)
             continue
         p.verification = _verifie(adresse)
@@ -608,7 +954,14 @@ def find_for_offer(company: str, role: str = "", posting: str = "", job_url: str
                                x.verification not in PUBLIEE, x.generic, not x.confirmed))
     out["candidates"] = [vars(x) | {"sendable": x.sendable, "confirmed": x.confirmed,
                                     "suggested": x.suggested} for x in pistes]
-    out["best"] = out["candidates"][0] if pistes and pistes[0].sendable else None
+    # Rien de confirmé : la personne que l'interface cocherait d'office (Hunter la connaît à
+    # 85 % ou plus, fonction en rapport avec le poste) plutôt qu'un arrêt sans brouillon.
+    out["best"] = next((c for c in out["candidates"] if c["sendable"]), None) \
+        or next((c for c in out["candidates"] if c["suggested"]), None)
+    if out["best"] and not out["best"]["sendable"]:
+        out["notes"].append(f"aucune adresse confirmée : {out['best']['address']} est proposée "
+                            f"parce que Hunter la connaît ({out['best'].get('confidence')} % de "
+                            f"confiance) — non vérifiée, elle sera contrôlée à l'envoi")
     out["verifications_spent"] = depenses
     if not out["best"]:
         out["notes"].append("aucune adresse avec assez de preuve : mieux vaut LinkedIn que "

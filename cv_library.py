@@ -38,9 +38,10 @@ import cv_builder  # noqa: E402
 FOCUSES = ("ai", "data", "mlops", "backend", "fullstack")
 
 
-def path_for(focus: str, lang: str = "fr") -> Path:
+def path_for(focus: str, lang: str = "fr", stage: bool = False) -> Path:
     suffix = "FR" if lang == "fr" else "EN"
-    return ROOT / "documents" / f"CV_Zineb_Meftah_{suffix}_{focus}.pdf"
+    fin = "_stage" if stage else ""
+    return ROOT / "documents" / f"CV_Zineb_Meftah_{suffix}_{focus}{fin}.pdf"
 
 
 def available(lang: str = "fr") -> dict[str, Path]:
@@ -110,10 +111,56 @@ def build(focus: str, lang: str = "fr", verbose: bool = True) -> Path:
 
     # Le focus est IMPOSÉ ici : c'est la définition même du CV qu'on fabrique.
     plan.pop("focus", None)
-    out = cv_builder.build(lang=lang, focus=focus, role=f"Alternance {focus}",
-                           offer_text=brief, plan=plan)
+    if plan:
+        save_plan(focus, lang, plan)
+    # ⚠ Dans SON fichier, jamais via `_custom.pdf`, que d'autres relisent (2026-11-08).
     dest = path_for(focus, lang)
-    dest.write_bytes(Path(out).read_bytes())
+    cv_builder.build(lang=lang, focus=focus, role=f"Alternance {focus}",
+                     offer_text=brief, plan=plan, out=str(dest))
+    if verbose:
+        print(f"[{focus}] → {dest.relative_to(ROOT)}")
+    return dest
+
+
+# LE PLAN EST GARDÉ (2026-11-10). Changer une date de l'en-tête obligeait à redemander le plan au
+# modèle, et chaque appel rend un plan DIFFÉRENT : le 2026-11-10, data et mlops sont revenus avec un
+# profil générique (la page débordait) et un titre au masculin, moins bons que ceux qu'ils
+# remplaçaient. `rebuild` reconstruit à partir du plan gardé : zéro appel, même contenu.
+PLANS = ROOT / "cache" / "cv_library_plans.json"
+
+
+def _plans() -> dict:
+    try:
+        return json.loads(PLANS.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def save_plan(focus: str, lang: str, plan: dict) -> None:
+    d = _plans()
+    d[f"{lang}/{focus}"] = plan
+    PLANS.parent.mkdir(parents=True, exist_ok=True)
+    PLANS.write_text(json.dumps(d, ensure_ascii=False, indent=1, sort_keys=True), encoding="utf-8")
+
+
+def rebuild(focus: str, lang: str = "fr", verbose: bool = True) -> Path:
+    """Reconstruit un CV prêt à partir de son plan gardé, sans appel au modèle."""
+    plan = dict(_plans().get(f"{lang}/{focus}") or {})
+    dest = path_for(focus, lang)
+    cv_builder.build(lang=lang, focus=focus, role=f"Alternance {focus}",
+                     offer_text=FAMILY_BRIEFS[focus], plan=plan, out=str(dest))
+    if verbose:
+        print(f"[{focus}] → {dest.relative_to(ROOT)} ({'plan gardé' if plan else 'déterministe'})")
+    return dest
+
+
+def build_stage(focus: str, lang: str = "fr", verbose: bool = True) -> Path:
+    """La version STAGE d'un CV prêt (2026-11-06) : sans appel au modèle, en-tête de stage."""
+    # ⚠ Dans SON fichier, jamais via `_custom.pdf` : ce fichier partagé serait resté avec un
+    # en-tête de stage pour le prochain qui le relit (preflight l'a attrapé).
+    dest = path_for(focus, lang, stage=True)
+    cv_builder.build(lang=lang, focus=focus, role=f"Stage {focus}",
+                     offer_text=FAMILY_BRIEFS[focus], contract="stage", out=str(dest))
     if verbose:
         print(f"[{focus}] → {dest.relative_to(ROOT)}")
     return dest
@@ -146,6 +193,14 @@ def main(argv=None) -> int:
     if cmd == "build":
         for f in cibles:
             build(f)
+        return 0
+    if cmd == "rebuild":
+        for f in cibles:
+            rebuild(f)
+        return 0
+    if cmd == "stage":
+        for f in cibles:
+            build_stage(f)
         return 0
     for f in FOCUSES:
         d = inspect(f)

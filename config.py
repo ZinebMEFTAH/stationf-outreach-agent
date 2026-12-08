@@ -107,6 +107,9 @@ AUTOPILOT = os.environ.get("OUTREACH_AUTOPILOT", "").strip().lower() in ("1", "t
 # pour la réputation de la boîte Gmail — vingt messages en une heure depuis une adresse
 # personnelle se voit — pas pour la brider.
 APPLICATION_CAP = 10
+# La part de CHAQUE boîte (2026-11-03) : candidatures et réponses envoyées en un jour depuis une
+# même boîte Gmail. Au-delà, `--from-box auto` passe à l'autre plutôt que de la charger.
+MAILBOX_DAILY_CAP = int(os.getenv("MAILBOX_DAILY_CAP", "6"))
 
 # LA SIGNATURE D'UNE CANDIDATURE (2026-10-29). Sous l'email de son bouton il n'y avait que
 # « Zineb Meftah » : un recruteur qui voulait l'appeler devait ouvrir le CV pour trouver le numéro.

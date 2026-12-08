@@ -1704,6 +1704,13 @@ def t_send_counter_keys_agree():
     import smtp_send
     path = smtp_send._counts_path()
     backup = path.read_text(encoding="utf-8") if path.exists() else None
+    # ⚠ LE PLAFOND EST FIGÉ POUR LE TEST (2026-11-05). `effective_cold_cap()` suit le solde Hunter
+    #   réel : à 0 vérification restante il vaut 0, et « a follow-up must not consume the cold
+    #   bucket » échouait — un test des SEAUX qui dépendait du quota du jour. Et comme le pilote
+    #   n'était rétabli qu'en fin de bloc, l'échec le laissait ALLUMÉ pour les contrôles suivants
+    #   (« le pilote automatique est allumé sans que l'environnement le demande »).
+    autopilote, vrai_cap = config.AUTOPILOT, config.effective_cold_cap
+    config.effective_cold_cap = lambda: config.COLD_CAP
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"cold": 0, "warm": 0}))
@@ -1711,7 +1718,6 @@ def t_send_counter_keys_agree():
         #   un follow-up ne doit pas consommer le quota cold — et depuis que le pilote automatique
         #   est éteint par défaut, cold et followup sont refusés AVANT d'arriver aux plafonds.
         #   Tester les plafonds exige donc de rallumer, sinon on ne teste plus que le verrou.
-        autopilote = config.AUTOPILOT
         config.AUTOPILOT = True
         # a follow-up recorded by the writer must be visible to the reader
         for _ in range(config.WARM_CAP):
@@ -1740,6 +1746,7 @@ def t_send_counter_keys_agree():
         assert not smtp_send.cap_check("cold")[0] and not smtp_send.cap_check("followup")[0]
         assert smtp_send.cap_check("reply")[0], "a reply is exempt from the daily cap"
     finally:
+        config.AUTOPILOT, config.effective_cold_cap = autopilote, vrai_cap
         if backup is None:
             path.unlink(missing_ok=True)
         else:
@@ -2231,7 +2238,9 @@ def t_the_cv_is_ats_readable():
     # qui la distingue. Le diplôme préparé et la durée vivaient en BAS de page, et ce sont
     # précisément les deux qui déterminent le contrat qu'il signera.
     haut = "\n".join(txt.split("\n")[:12])
-    for fait in ("MLSD", "24 mois", "3j université", "oct. 2026"):
+    # « Disponible immédiatement » depuis la rentrée (2026-11-08) : « dès oct. 2026 » se lisait
+    # comme une date passée en novembre, sur le premier fait qu'un recruteur vérifie.
+    for fait in ("MLSD", "24 mois", "3j université", "immédiatement"):
         assert fait in haut, \
             f"« {fait} » n'est plus dans le tiers haut du CV — c'est un fait de FILTRE"
 
@@ -2283,6 +2292,19 @@ def t_a_tailored_cv_is_built_as_safely_as_the_base_one():
         assert parasite not in propre, f"strip_latex laisse passer « {parasite} » : {propre}"
     for garde in ("Web", "Flask", "Domaines", "NLP", "GitHub"):
         assert garde in propre, f"strip_latex a mangé « {garde} » : {propre}"
+
+    # ⚠ Une puce qui REPREND les chiffres de l'original n'en invente aucun (2026-11-02) : brut,
+    #   « 3\,380 » se lisait « 3 » et « 380 », donc toute réécriture de la puce de l'agent était
+    #   refusée. Et un chiffre vraiment nouveau reste refusé.
+    tex = (cb.DOCUMENTS_DIR / "CV_Zineb_Meftah_FR.tex").read_text(encoding="utf-8")
+    if "% @bullets id=outreach-agent" in tex:
+        avant = cb.bullet_groups(tex)["outreach-agent"][0]
+        _, refus = cb.apply_bullets(tex, {"outreach-agent": [r"\textbf{3\,380 offres} suivies, "
+                                                             r"\textbf{2\,150 entreprises} démarchées"]})
+        assert not refus, f"les chiffres de l'original sont pris pour inventés : {refus}"
+        _, refus = cb.apply_bullets(tex, {"outreach-agent": [r"\textbf{4\,700 offres} suivies"]})
+        assert refus and "inventés" in refus[0], "un chiffre absent de l'original passe la garde"
+        assert "3\\,380" in avant, "la puce de référence a changé : adapter ce test"
 
 
 
@@ -2459,8 +2481,8 @@ def t_an_offer_link_keeps_working():
         == "https://fr.indeed.com/viewjob?jk=9f"
     assert f("https://www.adzuna.fr/details/1") == "https://www.adzuna.fr/details/1"
     # Biaisé vers vivant : seule une page qui se DIT disparue tue une offre.
-    assert _app._PAGE_MORTE.search("Page introuvable. Nous n'avons pas trouvé")
-    assert not _app._PAGE_MORTE.search("Postulez avant la fin du mois, poste disponible")
+    assert _app._page_fermee("<p>Cette offre n'est plus disponible.</p>")
+    assert not _app._page_fermee("Postulez avant la fin du mois, poste disponible")
     src = (racine / "webui" / "app.py").read_text(encoding="utf-8")
     assert "_avis_navigateur(a_revoir)" in src, "le second avis au navigateur n'est plus appelé"
 
@@ -2581,7 +2603,10 @@ def t_a_skill_the_posting_asks_for_may_be_added():
     assert "airflow" not in cb.offer_skills_to_add(tex, "Pas de Airflow chez nous, on fait du cron."), \
         "une technologie niee par l'annonce ne doit pas entrer"
     # ⚠ LE PLAFOND TRANCHE PAR ORDRE D'APPARITION, pas par l'alphabet : les quatre premiers cites.
-    assert ajouts == ["spark", "airflow", "snowflake", "fastapi"], \
+    # (Spark et FastAPI sont sur son CV depuis le 2026-12-07, cours de Big Data et TokenWise :
+    #  deja presents, ils ne sont plus des AJOUTS. L'ordre d'apparition reste ce qui est teste,
+    #  l'alphabet aurait rendu airflow, elasticsearch, grafana, keras.)
+    assert ajouts == ["airflow", "snowflake", "elasticsearch", "grafana"], \
         f"le plafond doit garder ce que l'annonce cite en premier, pas {ajouts}"
     assert "python" not in ajouts and "docker" not in ajouts, "ce qu'elle a deja n'est pas ajoute"
     assert len(ajouts) <= cb._MAX_SKILLS_AJOUTEES
@@ -2617,8 +2642,10 @@ def t_what_she_learns_in_her_master_counts_as_hers():
     tex = (racine / "documents" / "CV_Zineb_Meftah_FR.tex").read_text(encoding="utf-8")
 
     # Le cursus ouvre la famille big-data, que rien dans son CV n'ouvrait.
-    gros = set(cb.offer_skills_to_add(tex, "Nous cherchons quelqu un qui connaisse Spark."))
-    assert "spark" in gros, "« Big Data Analytics » est a son programme : Spark doit etre credible"
+    # Spark est ECRIT sur son CV depuis le 2026-12-07 (cours suivi) : Hadoop, meme famille, ne
+    #  l'est pas, et c'est le module qui doit le rendre credible.
+    gros = set(cb.offer_skills_to_add(tex, "Nous cherchons quelqu un qui connaisse Hadoop."))
+    assert "hadoop" in gros, "« Big Data Analytics » est a son programme : Hadoop doit etre credible"
     # (Les familles qu'aucun module ne couvre ne sont plus fermees depuis le 2026-10-16 : son
     #  domaine suffit, voir t_a_skill_the_posting_asks_for_may_be_added.)
 
@@ -2668,7 +2695,7 @@ def t_the_skill_addition_has_no_obvious_holes():
         assert not cb.offer_skills_to_add(tex, nie), \
             f"une technologie niee est ajoutee : {nie!r}"
     # …mais la meme technologie citee normalement entre toujours.
-    assert "spark" in cb.offer_skills_to_add(tex, "Stack : Spark, Hadoop.")
+    assert "hadoop" in cb.offer_skills_to_add(tex, "Stack : Hadoop, Hive.")
 
     # 3 — les familles du cursus sont deduites des MODULES, pas des cles.
     import inspect
@@ -2680,8 +2707,11 @@ def t_the_skill_addition_has_no_obvious_holes():
     for annonce in ("Nous utilisons NodeJS.", "Stack : sklearn.", "Stack : pytorch."):
         assert not cb.offer_skills_to_add(tex, annonce), \
             f"doublon par synonyme : {annonce!r} ajoute un outil deja present"
-    assert cb.offer_skills_to_add(tex, "Stack : Spark, PySpark.") == ["spark"], \
-        "entre Spark et PySpark, c'est le nom de l'outil qui doit rester"
+    # Spark est sur son CV depuis le 2026-12-07 : PySpark est le MEME outil, donc rien a ajouter.
+    assert cb.offer_skills_to_add(tex, "Stack : PySpark.") == [], \
+        "PySpark ajoute alors que Spark est deja sur le CV : synonyme non reconnu"
+    assert cb.offer_skills_to_add(tex, "Stack : Power BI, PowerBI.") == ["power bi"], \
+        "deux graphies d'un meme outil : une seule entree, la forme canonique"
 
 
 
@@ -3572,6 +3602,15 @@ def t_email_verification_gate():
     finally:
         if saved is not None:
             os.environ["HUNTER_API_KEY"] = saved
+    # ⚠ Un refus de POLITIQUE (notre IP refusée) n'est pas une boîte morte (2026-11-03, Saegus).
+    from email_verify import rcpt_verdict
+    assert rcpt_verdict(550, "5.7.1 Service unavailable, Client host [2a01::1] blocked using "
+                             "Spamhaus") == "inconclusive", "une IP refusée a été lue comme une boîte morte"
+    assert rcpt_verdict(554, "5.7.606 Access denied, banned sending IP") == "inconclusive"
+    assert rcpt_verdict(550, "5.1.1 User unknown") == "invalid", "une boîte morte n'est plus vue"
+    assert rcpt_verdict(550, "5.4.1 Recipient address rejected: Access denied. AS(201806281)") \
+        == "invalid", "le refus Microsoft 365 d'un destinataire inconnu est lu comme une politique"
+    assert rcpt_verdict(250, "OK") == "accepted"
 
 
 def t_tracker_schema():
@@ -3641,6 +3680,356 @@ def t_strategy_recording():
     assert "--strategy" in inspect.getsource(smtp_send.main)
 
 
+def t_the_email_button_finds_the_employer_or_says_why():
+    """Sa remarque du 2026-11-04 : « it often fails ». Mesuré : 4 recherches sur 7 finissaient en
+    « aucune adresse ». Chaque cause est verrouillée ici, dans les DEUX sens — trouver plus ne
+    doit jamais vouloir dire écrire à un homonyme (etai.org, un organisme américain, est passé
+    pour l'éditeur E.T.A.I. pendant le correctif)."""
+    import company_resolver as C
+    import descriptions
+    import email_verify
+    import recruiter
+    # Les noms tels que les boards les écrivent.
+    assert "VO2 GROUP" in C.variants("V02 GROUP"), "un zéro tapé pour un O"
+    assert "ETAI" in C.variants("E.T.A.I."), "un sigle pointé"
+    # L'employeur public : justice.gouv.fr EST le Ministère de la Justice, et rien d'autre.
+    assert C.name_matches("justice.gouv.fr", "Secrétariat Général - Ministère de la Justice")
+    assert not C.name_matches("travail-emploi.gouv.fr", "Ministère de la Justice")
+    assert not C.name_matches("justice.gouv.fr", "Ministère des Armées")
+    assert not C._annuaire("justice.gouv.fr", "Ministère de la Justice")
+    assert C._annuaire("justice.gouv.fr", "HOLIS") and C._annuaire("linkedin.com", "HOLIS")
+    # La page de l'offre relie le site de l'employeur (makesense -> holis.earth), pas le bruit.
+    reel = descriptions._get
+    try:
+        descriptions._get = lambda u: ('<a href="https://holis.earth/fr">site</a>'
+                                       '<a href="https://fr.linkedin.com/company/holis">li</a>'
+                                       '<link href="https://fonts.googleapis.com/css">'
+                                       '<a href="https://holistics.io">autre</a>'
+                                       '<a href="https://jobs.makesense.org/fr/x">board</a>')
+        assert C.page_domains("HOLIS", "https://jobs.makesense.org/fr/jobs/holis-x") == ["holis.earth"]
+    finally:
+        descriptions._get = reel
+    # Le nom écrit en domaine : une supposition, proposée seulement.
+    assert C.constructed_domains("E.T.A.I.", mx=False)[0] == "etai.fr"
+    assert "vo2-group.com" in C.constructed_domains("V02 GROUP", mx=False)
+    assert C.constructed_domains("Caisse Nationale des Allocations Familiales", mx=False) == []
+    # … et recruiter ne la garde que si la page corrobore l'annonce ET porte le nom (classe 4).
+    reels = (C.candidates_for, recruiter._evalue)
+    try:
+        C.candidates_for = lambda *a, **k: [("vo2.fr", C.CONSTRUIT)]
+        recruiter._evalue = lambda *a, **k: (3, "porte le nom, page sans rapport")
+        assert recruiter._domaine_corrobore("VO2", "une annonce")[0] == "", "classe 3 sur un domaine construit"
+        recruiter._evalue = lambda *a, **k: (4, "corroboré")
+        assert recruiter._domaine_corrobore("VO2", "une annonce")[0] == "vo2.fr"
+    finally:
+        C.candidates_for, recruiter._evalue = reels
+    # « Porter exactement le nom » ne suffit plus pour un nom court sans lien avec la France.
+    assert not recruiter._nom_distinctif("E.T.A.I.") and recruiter._nom_distinctif("Shiseido")
+    assert not recruiter._lien_france("ETA International - Vendor-Neutral Accredited Certifications")
+    assert recruiter._lien_france("MBDA, missiles systems, sites in France and the UK")
+    # Port 25 fermé : la sonde répond tout de suite au lieu d'attendre 12 à 48 s.
+    reel_port = email_verify._port25_ouvert
+    try:
+        email_verify._port25_ouvert = lambda *a, **k: False
+        st, pourquoi = email_verify._smtp_probe("a@exemple.test", "mx.exemple.test")
+        assert st == "inconclusive" and "port 25" in pourquoi
+    finally:
+        email_verify._port25_ouvert = reel_port
+    # Sans domaine, la recherche Hunter PAR NOM est tentée (une sortie anticipée l'empêchait) ;
+    # sans moyen de vérifier, aucune boîte devinée ; et la personne que l'interface cocherait
+    # devient le destinataire au lieu d'un arrêt sans brouillon.
+    sauve = {n: getattr(recruiter, n) for n in ("_domaine_corrobore", "_hunter_par_nom", "_verifie",
+                                                 "_emails_du_site", "deja_prevenus")}
+    sauve_ev = {n: getattr(email_verify, n) for n in ("hunter_count", "hunter_people",
+                                                      "verification_possible")}
+    appels = []
+    try:
+        email_verify.verification_possible = lambda: (True, "test")     # hors ligne
+        recruiter._domaine_corrobore = lambda *a, **k: ("", "aucun domaine trouvé")
+        recruiter._hunter_par_nom = lambda *a, **k: (appels.append(1), ("", []))[1]
+        recruiter.deja_prevenus = lambda *a, **k: {}
+        recruiter.find_for_offer("Inconnue SAS", posting="annonce", use_browser=False)
+        assert appels, "la recherche Hunter par nom n'est pas tentée sans domaine"
+        recruiter._domaine_corrobore = lambda *a, **k: ("exemple.test", "corroboré")
+        recruiter._verifie = lambda a: "mx_only"
+        recruiter._emails_du_site = lambda *a, **k: []
+        email_verify.hunter_count = lambda d: {"total": 3, "department": {}}
+        email_verify.hunter_people = lambda *a, **k: [{"address": "lea.martin@exemple.test",
+            "name": "Léa Martin", "position": "Talent Acquisition", "department": "hr",
+            "type": "personal", "confidence": 95}]
+        email_verify.verification_possible = lambda: (False, "quota atteint, port 25 fermé")
+        r = recruiter.find_for_offer("Exemple", posting="annonce", use_browser=False)
+        assert (r.get("best") or {}).get("address") == "lea.martin@exemple.test", r.get("best")
+        assert not any(c["address"].startswith("recrutement@") for c in r["candidates"]), \
+            "une boîte devinée proposée sans pouvoir la vérifier"
+        assert any("non vérifiée" in n for n in r["notes"]) and any("port 25" in n for n in r["notes"])
+    finally:
+        for n, f in sauve.items():
+            setattr(recruiter, n, f)
+        for n, f in sauve_ev.items():
+            setattr(email_verify, n, f)
+
+
+def t_the_site_hides_schools_shows_stages_and_spots_closed_postings():
+    """Ses demandes du 2026-11-05 : « i do not want any offers from schools! », les stages dans
+    les recherches — deux cases qui filtrent ce qu'elle VOIT — et « sometimes the link in the
+    offer does not work » : la moitié des liens de ses offres Nouvelle/Intéressée menaient à une
+    annonce retirée, que la vérification appelait « ok » parce que la page répondait 200.
+    Hors-ligne : le réseau est simulé. Chaque règle est tenue dans les DEUX sens."""
+    import inspect
+    import json as _j
+    import urllib.error
+    from unittest import mock
+    racine = Path(__file__).parent
+    if not (racine / "webui" / "app.py").is_file():          # absent du miroir public
+        return
+    sys.path.insert(0, str(racine / "webui"))
+    import app as A
+    import judge as J
+    import hellowork
+    # Écoles — et les employeurs qu'une règle trop large prendrait pour des écoles.
+    assert J.school_reason({"company": "OpenClassrooms", "role": "Alternance Développeur Web"})
+    assert not J.school_reason({"company": "OpenClassrooms", "role": "Senior Data Engineer"}), \
+        "OpenClassrooms emploie aussi des ingénieurs : seule son alternance est son programme"
+    assert J.school_reason({"company": "2i Academy", "role": "Développeur Web"})
+    assert J.school_reason({"company": "Acme", "role": "Alternance Data",
+                            "description": "Notre organisme de formation recrute. " * 3}), \
+        "« notre organisme de formation » ne correspond plus à rien (l'octet 0x08 est revenu ?)"
+    assert not J.school_reason({"company": "BE CLOUD", "role": "Alternance Business Developer",
+                                "description": "Le mercredi dans le cadre de notre programme de "
+                                               "formation interne. " * 3}), \
+        "Be Cloud et sa formation INTERNE redeviennent une école"
+    assert not J.school_reason({"company": "CSA (Institut d'Etudes)", "role": "Alternance Data"})
+    # Stages : un stage seul, jamais une « alternance ou stage ».
+    assert J.is_stage({"role": "Stage - Data Analyst H/F"})
+    assert J.is_stage({"role": "Data Analyst", "contract": "internship"})
+    assert not J.is_stage({"role": "Data Analyst (Alternance ou stage)"})
+    assert not J.is_stage({"role": "Founding Engineer (early-stage startup)"})
+    assert J.is_stage({"role": "Stage en Machine-Learning/apprentissage statistique H/F"}), \
+        "« apprentissage statistique » (du machine learning) repasse pour une alternance"
+    assert J._ALT.search("Apprenti ingénieur IA") and J._ALT.search("Ingénieur IA en apprentissage")
+    assert A._stage_twins("hellowork", ["alternance data", "machine learning"]) == ["stage data"]
+    assert '"Stage" if re.match' in inspect.getsource(hellowork.discover_http), \
+        "HelloWork filtre de nouveau ses requêtes « stage » sur le contrat Alternance"
+
+    class _R:
+        def __init__(self, code, corps, final):
+            self.status, self._b, self._f = code, corps.encode(), final
+
+        def geturl(self):
+            return self._f
+
+        def read(self, n=-1):
+            return self._b if n is None or n < 0 else self._b[:n]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    pages = {
+        "https://www.hellowork.com/fr-fr/emplois/1.html": (200, "Acme</a> n'est plus disponible", ""),
+        "https://candidat.francetravail.fr/offres/recherche/detail/1A":
+            (200, "<label>L'offre n'existe plus sur le site partenaire</label>", ""),
+        "https://fr.linkedin.com/jobs/view/x-1":
+            (200, "emplois", "https://fr.linkedin.com/jobs/x-emplois?trk=expired_jd_redirect"),
+        "https://exemple.test/mur": (202, "", ""),
+    }
+
+    def faux(req, timeout=None):
+        u = getattr(req, "full_url", req)
+        if u.endswith("/jobs/morte_paris"):
+            return _R(200, _j.dumps({"job": {"status": "archived"}}), u)
+        if u.endswith("/404"):
+            raise urllib.error.HTTPError(u, 404, "nf", {}, None)
+        code, corps, final = pages[u]
+        return _R(code, corps, final or u)
+
+    with mock.patch("urllib.request.urlopen", faux):
+        etat = lambda u: A._link_state(u)[0]                                 # noqa: E731
+        assert etat("https://www.hellowork.com/fr-fr/emplois/1.html") == "mort", \
+            "une page 200 qui se dit close passe de nouveau pour vivante"
+        assert etat("https://candidat.francetravail.fr/offres/recherche/detail/1A") == "ok", \
+            "le formulaire de signalement de France Travail fait passer une offre vivante pour morte"
+        assert etat("https://fr.linkedin.com/jobs/view/x-1") == "mort"
+        assert etat("https://exemple.test/mur") == "bloqué", "un mur anti-robot (202) n'est pas « ok »"
+        assert etat("https://exemple.test/404") == "mort"
+        assert etat("https://www.welcometothejungle.com/fr/companies/acme/jobs/morte_paris") == "mort"
+    src = (racine / "webui" / "app.py").read_text(encoding="utf-8")
+    assert 'update_if_status(\n        key, "new"' in src, \
+        "une annonce close peut de nouveau déplacer une offre qu'elle a choisie (« Intéressée »)"
+    for f in ("webui/judge.py", "webui/app.py", "webui/static/app.js"):
+        t = (racine / f).read_text(encoding="utf-8")
+        assert not [c for c in set(t) if ord(c) < 32 and c not in "\n\t\r"], \
+            f"caractère de contrôle dans {f} — un `\\b` tapé hors chaîne brute ?"
+
+
+def t_the_email_button_works_without_hunter():
+    """« hunter credits finish rapidly and the majority of offers it says i could not find the
+    emails » (2026-11-05). Mesuré, Hunter épuisé : 5 offres sur 14 avec une adresse, dont DEUX
+    fausses. Hors-ligne : le registre et GitHub sont simulés."""
+    from types import SimpleNamespace
+    from unittest import mock
+    import company_resolver as cr
+    import people_finder as pf
+    import recruiter
+    # Les faux positifs mesurés ce jour-là.
+    assert recruiter.emails_published("Écrivez à name@example.com ou jobs@example.com",
+                                      "Example", "example.com") == ["jobs@example.com"], \
+        "un gabarit (name@) repasse pour l'adresse de l'employeur"
+    assert not cr.name_matches("free.fr", "Free-Work") and cr.name_matches("free-work.com", "Free-Work"), \
+        "« Free-Work » valide de nouveau free.fr, le fournisseur d'accès"
+    assert cr._ANNUAIRES.search("directemploi.com"), "un site d'emploi repasse pour l'employeur"
+    # GitHub : l'adresse ET le nom qui la précède.
+    sortie = ('authors = ["Lucas SCELLOS <lucas.scellos@exemple.test>"]\n'
+              '|Raphaël Vienne |raphael.vienne@exemple.test| Paris |\njulien@exemple.test\n')
+    with mock.patch("subprocess.run", lambda *a, **k: SimpleNamespace(returncode=0, stdout=sortie)):
+        traces = recruiter._traces_github("exemple.test")
+    assert ("lucas.scellos@exemple.test", "Lucas SCELLOS") in traces and \
+        ("julien@exemple.test", "") in traces, traces
+    # Le registre + le format appris : montrée, jamais cochée, et jamais pour un grand groupe.
+    reg = {"name": "EXEMPLE", "employees_band": "11",
+           "people": [{"first": "Gwendal", "last": "Bihan", "title": "Président"}]}
+    with mock.patch.object(pf, "register", lambda *a, **k: reg), \
+            mock.patch.object(pf, "web_emails", lambda d: []), \
+            mock.patch.object(recruiter, "_traces_github",
+                              lambda d: [("lucas.scellos@exemple.test", "Lucas Scellos")]), \
+            mock.patch("email_verify.verification_possible", lambda: (False, "test")):
+        ps = recruiter._sans_hunter("Exemple", "exemple.test", [], [])
+        assert [p.address for p in ps] == ["gwendal.bihan@exemple.test"], [vars(p) for p in ps]
+        assert ps[0].verification == recruiter.FORMAT_APPRIS and not ps[0].suggested, \
+            "une adresse bâtie sur le nom LÉGAL du registre est cochée d'office"
+        assert recruiter._sans_hunter("Exemple", "exemple.test", [], [], connus_hunter=94801) == [], \
+            "le registre propose de nouveau le PDG d'un grand groupe (Aiman Ezzat chez Capgemini)"
+    if not (Path(__file__).parent / "webui" / "judge.py").is_file():   # absent du miroir public
+        return
+    import webui.judge as J
+    assert J.school_reason({"company": "Immersia", "role": "Alternance Consultant",
+                            "description": "Une alternance rémunérée, sans frais de formation. " * 3})
+
+
+def t_the_hourly_scout_writes_only_when_it_matters():
+    """L'éclaireur horaire (scout.py, 2026-11-05) : « do not send any just to send! it should be
+    so good for me! ». Hors-ligne : les boards, la lecture des annonces, le juge et l'envoi sont
+    simulés, et tout ce qu'il écrit part dans un dossier temporaire."""
+    import tempfile
+    from datetime import date as _d, timedelta as _td
+    from types import SimpleNamespace
+    from unittest import mock
+    racine = Path(__file__).parent
+    if not (racine / "webui" / "judge.py").is_file():          # absent du miroir public
+        return
+    import jobsource as js
+    import descriptions
+    import scout
+    import smtp_send
+    import webui.sources as SRC
+    auj = _d.today().isoformat()
+
+    def L(company, role, url, posted=auj, desc=""):
+        return js.JobListing(company=company, role=role, job_url=url, category="data",
+                             source="x", location="Paris",
+                             meta={"contract": "alternance", "posted": posted, "description": desc})
+
+    lignes = {
+        "wttj": [L("Testco", "Alternance Data Engineer", "https://w.test/1"),
+                 L("ISCOD", "Alternance Développeur IA", "https://w.test/2"),           # école
+                 L("Vieilleco", "Alternance Data Engineer", "https://w.test/3",
+                   posted=(_d.today() - _td(days=20)).isoformat()),                     # ancienne
+                 L("Sansdate", "Alternance Data Engineer", "https://w.test/4", posted="")],
+        "hellowork": [L("Testco France", "Alternance Data Engineer",                     # doublon
+                        "https://r.holeest.com/redirect?jd_token=x&from=https%3A%2F%2Fwww.hello"
+                        "work.com%2Ffr-fr%2Femplois%2F1.html%3Futm_source%3Dx")],
+        "linkedin": [L("Moyenneco", "Alternance Data Analyst", "https://l.test/1"),
+                     L("Dejaco", "Alternance Data Scientist", "https://l.test/2")],
+    }
+    notes = {"testco": 96, "moyenneco": 80, "dejaco": -100}
+    lus, envois = [], []
+
+    def juge(d, applied=None):
+        nom = (d.get("company") or "").lower().split()[0]
+        s = notes.get(nom, 40)
+        lue = len(d.get("description") or "") >= 400
+        bloc = ["déjà candidaté à cette offre"] if nom == "dejaco" else []
+        return {"score_raw": s if lue else s - 20, "today": not bloc and (not lue or s >= 70),
+                "blockers": bloc, "why": ["alternance +30", "Île-de-France +20"], "overlap": []}
+
+    def lit(d, use_cache=True):
+        lus.append(d["url"])
+        return {"text": "Missions et profil. " * 40, "origin": "test"}
+
+    envoi_ok = [True]
+
+    def envoie(**k):
+        envois.append(k)
+        return SimpleNamespace(ok=envoi_ok[0], error="smtp en panne")
+
+    tmp = Path(tempfile.mkdtemp(prefix="scout-test-"))
+    vrais = (scout.SCOUT_DIR, scout.SEEN, scout.HEARTBEAT)
+    scout.SCOUT_DIR, scout.SEEN, scout.HEARTBEAT = tmp / "scout", tmp / "seen.json", tmp / "last"
+    try:
+        with mock.patch.object(scout, "plan", lambda: {s: ["q"] for s in lignes}), \
+                mock.patch.object(SRC, "run_source", lambda s, q, mp, log, opts=None: list(lignes[s])), \
+                mock.patch.object(scout.judge, "judge", juge), \
+                mock.patch.object(scout.judge, "applied_list", lambda: []), \
+                mock.patch.object(descriptions, "fetch", lit), \
+                mock.patch.object(smtp_send, "send_and_log", envoie):
+            r = scout.run(send=False)
+            assert not envois and not any(tmp.iterdir()), "le mode à blanc a écrit ou envoyé"
+            assert r["alerts"] == 1 and r["good"] == 1, r
+            lus.clear()
+            r = scout.run(send=True)
+            assert len(envois) == 1 and "Testco" in envois[0]["subject"], envois
+            corps = envois[0]["body"]
+            assert "holeest" not in corps and corps.count("Data Engineer") == 1, \
+                "le même poste sur deux boards, ou un lien de traceur, est arrivé dans l'email"
+            assert "Moyenneco" not in corps, "une offre notée sous 90 a déclenché l'email"
+            assert not any("l.test/2" in u for u in lus), \
+                "une annonce déjà candidatée a été lue : une requête qui ne peut rien changer"
+            jour = _json_load(scout.SCOUT_DIR / f"{auj}.json")
+            assert {i["tier"] for i in jour} == {"alerte", "bonne"}, jour
+            assert not any(i["offer"]["company"] in ("ISCOD", "Vieilleco", "Sansdate") for i in jour), \
+                "une école, une vieille annonce ou une annonce sans date est passée"
+            envois.clear()
+            r = scout.run(send=True)
+            assert not envois and r["judged"] == 0, "la même offre a été annoncée deux fois"
+            # Un email raté n'avale pas l'alerte : l'heure suivante la retente.
+            scout.SEEN.unlink()
+            envoi_ok[0] = False
+            scout.run(send=True)
+            envoi_ok[0] = True
+            envois.clear()
+            scout.run(send=True)
+            assert len(envois) == 1, "une alerte dont l'email a échoué n'a jamais été retentée"
+    finally:
+        scout.SCOUT_DIR, scout.SEEN, scout.HEARTBEAT = vrais
+        import shutil
+        shutil.rmtree(tmp, ignore_errors=True)
+    # Planifié en journée, sans Claude, et ses trouvailles atteignent GitHub.
+    cron = (racine / "vm" / "crontab.txt").read_text(encoding="utf-8")
+    ligne = next((l for l in cron.splitlines() if "scout.py --send" in l and not l.startswith("#")), "")
+    assert ligne and "/vm/run_" not in ligne and "sync_then.sh" in ligne, \
+        "l'éclaireur n'est plus planifié, ou il passe par un job Claude"
+    assert ligne.split()[0] == "20", "l'éclaireur tourne à :00 et croise l'envoi du matin dans git"
+    assert "scout/" in (racine / "vm" / "sync_then.sh").read_text(encoding="utf-8"), \
+        "les trouvailles de l'éclaireur ne sont plus poussées : son site ne les verra jamais"
+    assert w_the_hourly_scout_is_alive(_last="2026-11-05T08:20:00+00:00",
+                                       _now=_dt_utc(2026, 11, 5, 14)) is not None
+    assert w_the_hourly_scout_is_alive(_last="2026-11-05T13:20:00+00:00",
+                                       _now=_dt_utc(2026, 11, 5, 14)) is None
+
+
+def _json_load(p):
+    import json as _j
+    return _j.loads(Path(p).read_text(encoding="utf-8"))
+
+
+def _dt_utc(*a):
+    from datetime import datetime as _dt, timezone as _tz
+    return _dt(*a, tzinfo=_tz.utc)
+
+
 def t_email_linter():
     from email_lint import lint
     # A clean cold email passes (has LinkedIn, under limit, specific, no footer/sig in draft)
@@ -3666,6 +4055,14 @@ def t_email_linter():
     et, wt = lint(thin, subject="Reranker chez Acme — alternance", kind="cold", company="Acme")
     assert any("thin" in x.lower() for x in wt), f"thin cold email should warn: {wt}"
     assert not any("thin" in e.lower() for e in et), "thin is a warning, never a blocking error"
+    # A triad never spans a paragraph break: the greeting line « Bonjour Gwendal, » followed by a
+    # first sentence in « A et B » is not « X, Y et Z » (2026-11-04). A real one still warns.
+    _, wg = lint("Bonjour Gwendal,\n\nL'explicabilité et la frugalité comptent chez Acme. Un échange ?",
+                 subject="Alternance chez Acme", kind="application", company="Acme")
+    assert not any("three-part" in x for x in wg), f"greeting read as a triad: {wg}"
+    _, wr = lint("Bonjour,\n\nJ'aime le code, les données et la recherche chez Acme. Un échange ?",
+                 subject="Alternance chez Acme", kind="application", company="Acme")
+    assert any("three-part" in x for x in wr), f"a real triad must still warn: {wr}"
     # Content-quality WARNINGS: generic flattery, first-line-about-Zineb, missing CTA
     weak = "Je suis passionnée par votre entreprise. linkedin.com/in/zinebmeftah."
     _, warns = lint(weak, subject="Specific hook about Acme", kind="cold", company="Acme")
@@ -3796,6 +4193,42 @@ def t_smtp_alert_kind():
     import smtp_send
     assert smtp_send._KIND_STATUS.get("alert", "MISSING") is None, "alert kind must map to None"
     assert "alert" in smtp_send._KIND_STATUS
+    # SA BOÎTE (2026-11-03) : une candidature peut partir de chez elle, et la réponse y revient ;
+    # un email froid ou une alerte, jamais.
+    m = smtp_send._build_message(to_address="x@y.com", subject="s", body="b", attachment_path=None,
+                                 sender="elle@exemple.test")
+    assert "elle@exemple.test" in m["From"] and "elle@exemple.test" in m["Reply-To"], \
+        "la réponse ne reviendrait pas dans la boîte qui a envoyé"
+    for kind in ("cold", "followup", "alert"):
+        r = smtp_send.send_and_log(to_address="x@y.com", subject="s", body="b",
+                                   attachment_path=None, new_status=None, kind=kind,
+                                   dry_run=True, mailbox="applications")
+        assert not r.ok and "only for her applications" in (r.error or ""), \
+            f"un email {kind!r} pourrait partir de sa boîte personnelle"
+    # « auto » (sa consigne du 2026-11-03 : « when u feel it is too much on only one, use
+    # another one ») : sa boîte d'abord, l'autre quand elle a eu sa part, refus quand les deux.
+    import config
+    reel = smtp_send.today_send_counts
+    part = config.MAILBOX_DAILY_CAP
+    try:
+        ordre = [b for b in ("applications", "agent")
+                 if smtp_send._boite(b)[0] and smtp_send._boite(b)[1]]
+        if len(ordre) >= 2:
+            pleines = {}
+            for b in ordre:      # chaque boîte pleine tour à tour : la suivante prend le relais
+                smtp_send.today_send_counts = lambda p=dict(pleines): {"boxes": dict(p)}
+                assert smtp_send.pick_mailbox("application") == b, (pleines, b)
+                pleines[b] = part
+            smtp_send.today_send_counts = lambda p=dict(pleines): {"boxes": dict(p)}
+            assert smtp_send.pick_mailbox("application") == "", "toutes pleines, une boîte serait surchargée"
+        for compte in ({"application": 3},):
+            smtp_send.today_send_counts = lambda c=compte: dict(c)
+            assert smtp_send.pick_mailbox("cold") == "agent", "un email froid changerait de boîte"
+        smtp_send.today_send_counts = lambda: {"boxes": {"applications": part}}
+        assert not smtp_send.cap_check("application", "applications")[0], \
+            "une boîte pleine accepterait encore un envoi"
+    finally:
+        smtp_send.today_send_counts = reel
 
 
 def t_smtp_lang_detection():
@@ -4434,11 +4867,13 @@ def t_daily_cap_is_enforced_in_code():
         "send_and_log must actually CALL the cap check, not merely define it"
     counts = {"cold": 0, "warm": 0}
     orig = S.today_send_counts
+    # Le plafond figé et le pilote rétabli en `finally` : même raison que t_send_counter_keys_agree.
+    autopilote, vrai_cap = config.AUTOPILOT, config.effective_cold_cap
+    config.effective_cold_cap = lambda: config.COLD_CAP
     try:
         S.today_send_counts = lambda: counts
         # Même raison qu'au-dessus : on teste les PLAFONDS, donc pilote allumé. Le verrou est
         # vérifié juste après, dans son propre bloc.
-        autopilote = config.AUTOPILOT
         config.AUTOPILOT = True
         assert S.cap_check("cold")[0], "a fresh day must allow a cold send"
         counts["cold"] = config.effective_cold_cap()
@@ -4467,9 +4902,9 @@ def t_daily_cap_is_enforced_in_code():
             assert not S.cap_check(k)[0], f"« {k} » part encore sans son clic"
         assert S.cap_check("application")[0]
         assert S.cap_check("alert")[0], "une alerte doit toujours pouvoir la joindre"
-        config.AUTOPILOT = autopilote
     finally:
         S.today_send_counts = orig
+        config.AUTOPILOT, config.effective_cold_cap = autopilote, vrai_cap
 
 
 def t_duplicate_guard_fingerprints_content():
@@ -4967,12 +5402,44 @@ def t_postings_she_cannot_take_are_refused():
             f"real employer wrongly refused: {desc[:50]}"
 
 
+def w_the_hourly_scout_is_alive(_last=None, _now=None) -> str | None:
+    """L'éclaireur horaire s'est-il tu ? (2026-11-05)
+
+    Un éclaireur qui ne tourne plus ressemble EXACTEMENT à un éclaireur qui ne trouve rien : pas
+    d'email dans les deux cas. Seul son battement (`cache/.scout_last`, écrit à chaque passage
+    réussi) les distingue. Muet là où il n'a jamais tourné (le Mac), et la nuit, où il ne tourne
+    pas : seulement entre 9h et 21h UTC, quand trois heures sans passage sont une panne.
+    """
+    from datetime import datetime as _dt, timezone as _tz
+    import json as _json
+    f = Path(__file__).parent / "cache" / ".scout_last"
+    if _last is None:
+        if not f.exists():
+            return None
+        try:
+            _last = _json.loads(f.read_text(encoding="utf-8")).get("at") or ""
+        except Exception:                                   # noqa: BLE001
+            return "cache/.scout_last est illisible : l'éclaireur horaire ne laisse plus de trace."
+    now = _now or _dt.now(_tz.utc)
+    if not (9 <= now.hour <= 21):
+        return None
+    try:
+        age_h = (now - _dt.fromisoformat(_last)).total_seconds() / 3600
+    except ValueError:
+        return f"cache/.scout_last porte une date illisible ({_last!r})."
+    if age_h > 3:
+        return (f"l'éclaireur horaire n'a pas tourné depuis {age_h:.0f} h : aucune alerte d'offre "
+                f"ne peut partir. Vérifier la ligne scout.py du crontab de la VM et logs/scout.log.")
+    return None
+
+
 WARNINGS = [
     ("skill examples name a live month", w_skill_examples_name_a_live_month),
     ("email verification capability", w_verification_capability),
     ("quota budgets", w_quota_budgets),
     ("cold outreach volume", w_cold_outreach_volume),
     ("heartbeat configured", w_heartbeat_configured),
+    ("the hourly scout is alive", w_the_hourly_scout_is_alive),
 ]
 
 
@@ -6158,6 +6625,11 @@ CHECKS = [
     ("strategy bandit", t_strategy_bandit),
     ("strategy memory recording", t_strategy_recording),
     ("email linter", t_email_linter),
+    ("the email button finds the employer or says why", t_the_email_button_finds_the_employer_or_says_why),
+    ("the site hides schools, shows stages, spots closed postings",
+     t_the_site_hides_schools_shows_stages_and_spots_closed_postings),
+    ("the hourly scout writes only when it matters", t_the_hourly_scout_writes_only_when_it_matters),
+    ("the email button works without hunter", t_the_email_button_works_without_hunter),
     ("ranking verify-cache peek", t_ranking_verdict_peek),
     ("lead ranking", t_lead_ranking),
     ("funnel + cooldown", t_funnel_and_cooldown),
